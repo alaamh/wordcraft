@@ -17,7 +17,7 @@ const USAGE: &str = "\
 wordcraft-cli — WordCraft from the command line
 
 USAGE:
-  wordcraft-cli convert <in> <out> [--markup] [--update-fields] [--strict] [--format wordml2003|flatopc]
+  wordcraft-cli convert <in> <out> [--markup] [--update-fields] [--strict] [--strict-fonts] [--format wordml2003|flatopc]
                                               convert between formats (docx, doc [read], pdf, odt, rtf, html, md, tex, txt, json, png,
                                               xml); --update-fields refreshes unlocked fields before saving
                                               (if protection blocks updates, they are skipped with a warning);
@@ -27,14 +27,17 @@ USAGE:
                                               tracked changes in pdf/png, a comment list in html/md/txt;
                                               --strict (pdf or png output only) writes nothing and exits 3
                                               if a character can't be drawn or a picture is missing or
-                                              undecodable; the report is on stderr, with one JSON line
+                                              undecodable; the report is on stderr, with one JSON line;
+                                              --strict-fonts is --strict, and also refuses a font the
+                                              text asks for that isn't installed (a metric twin passes)
   wordcraft-cli info <file>                   pages, words, paragraphs, properties (JSON)
   wordcraft-cli text <file>                   plain text
   wordcraft-cli inspect <file>                document structure (JSON)
-  wordcraft-cli render <file> <out.png> [--page N] [--scale S] [--strict]
+  wordcraft-cli render <file> <out.png> [--page N] [--scale S] [--strict] [--strict-fonts]
                                               --strict writes nothing and exits 3 if a character on the
                                               page can't be drawn or a picture is missing or undecodable
-                                              (report on stderr, as for convert --strict)
+                                              (report on stderr, as for convert --strict); --strict-fonts
+                                              as for convert
   wordcraft-cli run [--file F | --template T] [--script FILE|-] [--cmd 'id={json}' …]
                     [--save OUT] [--page N] [--scale S] [--print] [--author NAME]
                                               run commands headlessly, then save (--author names
@@ -343,11 +346,13 @@ const CONVERT_OPTIONS: &[OptionSpec] = &[
     OptionSpec { name: "--format", takes_value: true },
     OptionSpec { name: "--update-fields", takes_value: false },
     OptionSpec { name: "--strict", takes_value: false },
+    OptionSpec { name: "--strict-fonts", takes_value: false },
     OptionSpec { name: "--password", takes_value: true },
     OptionSpec { name: "--password-file", takes_value: true },
 ];
 const RENDER_OPTIONS: &[OptionSpec] = &[
     OptionSpec { name: "--strict", takes_value: false },
+    OptionSpec { name: "--strict-fonts", takes_value: false },
     OptionSpec { name: "--page", takes_value: true },
     OptionSpec { name: "--scale", takes_value: true },
     OptionSpec { name: "--password", takes_value: true },
@@ -451,11 +456,11 @@ fn script_operand<S: AsRef<OsStr>>(raw: &[S]) -> Option<PathBuf> {
 /// shows (each line of the report as `wordcraft-cli: …`, then its JSON on one line, from
 /// `file.strictReport` for `page` of a page image, else the PDF); any other error is an ordinary
 /// failure.
-fn refusal(s: &mut Session, e: wordcraft_engine::CmdError, markup: bool, page: Option<u64>) -> Failure {
+fn refusal(s: &mut Session, e: wordcraft_engine::CmdError, markup: bool, page: Option<u64>, strict_fonts: bool) -> Failure {
     if !matches!(&e, wordcraft_engine::CmdError::Failed(m) if m.starts_with("strict: ")) {
         return engine_error(e);
     }
-    let mut params = json!({"markup": markup});
+    let mut params = json!({"markup": markup, "strictFonts": strict_fonts});
     if let Some(page) = page {
         params["page"] = json!(page);
     }
@@ -513,11 +518,13 @@ fn run_convert(rest: &[String], open: impl Fn(&str, Option<&str>) -> Result<Sess
     let paths = positionals(rest, CONVERT_OPTIONS);
     let (i, o) = (paths.first().ok_or_else(missing_argument)?.to_string(), paths.get(1).ok_or_else(missing_argument)?.to_string());
     let markup = rest.iter().any(|a| a == "--markup");
-    let strict = rest.iter().any(|a| a == "--strict");
+    let strict_fonts = rest.iter().any(|a| a == "--strict-fonts");
+    let strict = strict_fonts || rest.iter().any(|a| a == "--strict");
     // Before the input is opened: a wrong output type is a usage error, not a file error.
     let to_png = o.to_ascii_lowercase().ends_with(".png");
     if strict && !(to_png || o.to_ascii_lowercase().ends_with(".pdf")) {
-        return Err("convert: --strict needs a .pdf or .png output".into());
+        let flag = if strict_fonts { "--strict-fonts" } else { "--strict" };
+        return Err(format!("convert: {flag} needs a .pdf or .png output").into());
     }
     let password = password_from(rest)?;
     let mut s = open(&i, password.as_deref())?;
@@ -525,16 +532,16 @@ fn run_convert(rest: &[String], open: impl Fn(&str, Option<&str>) -> Result<Sess
         update_fields(&mut s)?;
     }
     let r = if to_png {
-        s.run("file.exportPng", &json!({"path": o, "page": 1, "markup": markup, "strict": strict}))
+        s.run("file.exportPng", &json!({"path": o, "page": 1, "markup": markup, "strict": strict, "strictFonts": strict_fonts}))
     } else {
-        let mut params = json!({"path": o, "markup": markup, "strict": strict});
+        let mut params = json!({"path": o, "markup": markup, "strict": strict, "strictFonts": strict_fonts});
         if let Some(f) = format {
             params["format"] = json!(f);
         }
         s.run("file.save", &params)
     };
     if let Err(e) = r {
-        return Err(if strict { refusal(&mut s, e, markup, to_png.then_some(1)) } else { engine_error(e) });
+        return Err(if strict { refusal(&mut s, e, markup, to_png.then_some(1), strict_fonts) } else { engine_error(e) });
     }
     eprintln!("wrote {o}");
     Ok(())
@@ -612,15 +619,16 @@ fn run<S: AsRef<OsStr>>(args: &[S]) -> Result<(), Failure> {
             let page = parse_page_arg("render", &rest)?.unwrap_or(1);
             let scale = parse_scale_arg("render", &rest)?.unwrap_or(2.0);
             let mut s = open(&i, password.as_deref())?;
-            let strict = rest.iter().any(|a| a == "--strict");
-            let mut params = json!({"path": o, "page": page, "scale": scale, "strict": strict});
+            let strict_fonts = rest.iter().any(|a| a == "--strict-fonts");
+            let strict = strict_fonts || rest.iter().any(|a| a == "--strict");
+            let mut params = json!({"path": o, "page": page, "scale": scale, "strict": strict, "strictFonts": strict_fonts});
             if strict {
                 // The check and its report must see the page as it is written.
                 params["markup"] = json!(false);
             }
             let r = match s.run("file.exportPng", &params) {
                 Ok(r) => r,
-                Err(e) if strict => return Err(refusal(&mut s, e, false, Some(page))),
+                Err(e) if strict => return Err(refusal(&mut s, e, false, Some(page), strict_fonts)),
                 Err(e) => return Err(engine_error(e)),
             };
             write_stdout(|o| writeln!(o, "{r}"))
