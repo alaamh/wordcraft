@@ -1,6 +1,6 @@
 //! Fonts the user adds without rebuilding (#582): `font.add`, `font.list`, `font.remove`; and
 //! the fonts the document's text asks for that aren't installed, with the fonts drawn instead
-//! (`font.missing`).
+//! (`font.missing`); and other names for installed families (`font.aliases`).
 //!
 //! An added font joins the process-wide font database on top of the bundled and system fonts
 //! (never replacing a face already there), so it shows in the font lists, lays out, renders and
@@ -23,6 +23,9 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("font.list", "Added Fonts", "Home › Font", list).params(r#"{"all"?: bool (also every available family)}"#).pure(),
         CommandSpec::new("font.remove", "Remove Added Font", "Home › Font", remove).params(r#"{"family": string}"#).pure(),
         CommandSpec::new("font.loadSystem", "Load System Installed Fonts…", "Home › Font", load_system).pure(),
+        CommandSpec::new("font.aliases", "Font Substitution", "File › Options › Advanced", aliases)
+            .params(r#"{"aliases"?: {alias: family} (replaces the table; {} clears it)} → {"aliases": {alias: family}}: text set in an alias is drawn in that installed family, as if installed under the alias; at most 64, process-wide"#)
+            .pure(),
         CommandSpec::new("font.missing", "Missing Fonts", "Status Bar", missing)
             .params(r#"{} → {"missing": [{"font": string, "shownAs": [string] (the families drawn instead), "metricCompatible": bool (its substitute measures like the font), "download"?: {"name": string, "publisher": string, "url": string, "restricted": bool (the publisher limits who may use it: check its licence terms)} (its publisher's download page, when it offers the font at no charge)}]} — the text the current view shows"#)
             .pure(),
@@ -113,6 +116,32 @@ fn list(_: &mut Session, v: &Value) -> CmdResult {
         out["families"] = json!(db.families());
     }
     Ok(out)
+}
+
+/// The alias table as JSON: {alias: family}, in alias order.
+fn aliases_json(db: &FontDb) -> Value {
+    let mut pairs = db.family_aliases();
+    pairs.sort_by_key(|(from, _)| from.to_lowercase());
+    Value::Object(pairs.into_iter().map(|(from, to)| (from, Value::String(to))).collect())
+}
+
+fn aliases(s: &mut Session, v: &Value) -> CmdResult {
+    let db = FontDb::global();
+    if let Some(table) = v.get("aliases") {
+        let table = table.as_object().ok_or_else(|| CmdError::Params("`aliases` is an object of alias: family".into()))?;
+        if table.len() > wordcraft_fonts::MAX_FAMILY_ALIASES {
+            return Err(CmdError::Params(format!("at most {} font aliases", wordcraft_fonts::MAX_FAMILY_ALIASES)));
+        }
+        let mut pairs = Vec::with_capacity(table.len());
+        for (from, to) in table {
+            let to = to.as_str().ok_or_else(|| CmdError::Params("each alias names a family (a string)".into()))?;
+            pairs.push((from.clone(), to.to_string()));
+        }
+        db.set_family_aliases(&pairs).map_err(CmdError::Params)?;
+        // Text set in an alias (or no longer one) lays out again in its new faces.
+        s.relayout();
+    }
+    Ok(json!({"aliases": aliases_json(db)}))
 }
 
 fn remove(s: &mut Session, v: &Value) -> CmdResult {
