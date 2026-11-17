@@ -533,3 +533,36 @@ fn strict_fonts_refuses_a_font_that_is_not_installed_with_exit_3_and_no_file() {
     assert_eq!(r.status.code(), Some(1), "{}", stderr(&r));
     std::fs::remove_dir_all(d).unwrap();
 }
+
+#[test]
+fn font_alias_maps_a_family_to_an_installed_one_for_convert_and_render() {
+    let d = dir("fontalias");
+    let input = json_in_font(&d, "hello", "Wordcraft Alias Cli Face");
+    let alias = format!("Wordcraft Alias Cli Face={}", wordcraft_fonts::FALLBACK_FAMILY);
+    let o = d.join("out.pdf");
+    let r = Command::new(env!("CARGO_BIN_EXE_wordcraft-cli"))
+        .arg("convert")
+        .arg(&input)
+        .arg(&o)
+        .args(["--strict-fonts", "--font-alias", &alias])
+        .output()
+        .unwrap();
+    assert!(r.status.success(), "{}", stderr(&r));
+    assert!(o.exists());
+    let png = d.join("page.png");
+    let r = render(&input, &png, &["--strict-fonts", "--font-alias", &alias, "--font-alias", "Another Face=Another Family"]);
+    assert!(r.status.success(), "{}", stderr(&r));
+    // A value without `=`, or none: a usage error, before the input is read.
+    for bad in [vec!["--font-alias", "NoEquals"], vec!["--font-alias"], vec!["--font-alias", "=Family"]] {
+        let r = Command::new(env!("CARGO_BIN_EXE_wordcraft-cli"))
+            .arg("convert")
+            .arg(d.join("missing.json"))
+            .arg(d.join("x.pdf"))
+            .args(&bad)
+            .output()
+            .unwrap();
+        assert_eq!(r.status.code(), Some(1), "{bad:?}: {}", stderr(&r));
+        assert!(stderr(&r).contains("--font-alias"), "{bad:?}: {}", stderr(&r));
+    }
+    std::fs::remove_dir_all(d).unwrap();
+}
