@@ -26,10 +26,19 @@ pub(super) fn strong_rtl(c: char) -> Option<bool> {
     }
 }
 
+/// Whether `c` can put text of a left-to-right paragraph out of its typed order: a right-to-left
+/// letter, an Arabic number (class AN: Arabic-Indic digits and the Arabic number signs, which W7
+/// never turns left to right, UPS-20), or a right-to-left embedding, override or isolate.
+fn reorders(c: char) -> bool {
+    use unicode_bidi::BidiClass::{AN, RLE, RLI, RLO};
+    // Nothing before the Arabic block is any of these, outside the Hebrew letters `is_rtl` takes.
+    wordcraft_fonts::is_rtl(c) || (c >= '\u{600}' && matches!(unicode_bidi::bidi_class(c), AN | RLE | RLO | RLI))
+}
+
 /// Bidi embedding levels per byte of `text` (UAX #9 rules up to I2), or empty when the
-/// paragraph is left to right and has no right-to-left characters.
+/// paragraph is left to right and nothing in it reads right to left ([`reorders`]).
 pub fn bidi_levels(text: &str, rtl_para: bool) -> Vec<u8> {
-    if !rtl_para && !text.chars().any(wordcraft_fonts::is_rtl) {
+    if !rtl_para && !text.chars().any(reorders) {
         return Vec::new();
     }
     let level = if rtl_para { unicode_bidi::Level::rtl() } else { unicode_bidi::Level::ltr() };
