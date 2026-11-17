@@ -73,6 +73,9 @@ pub struct ExportOptions {
     /// face can draw, a picture that is missing or can't be decoded); else the save fails with
     /// `strict: …` (#6005). Ignored for other formats.
     pub strict: bool,
+    /// With `strict`, a font the text asks for that isn't installed fails the export too, unless
+    /// its substitute measures like it (`strictFonts`, which sets `strict` as well).
+    pub strict_fonts: bool,
 }
 
 /// A document password: wiped from memory when dropped, never printed (`Debug` shows `***`).
