@@ -26,10 +26,19 @@ pub(super) fn strong_rtl(c: char) -> Option<bool> {
     }
 }
 
+/// Whether `c` can put text of a left-to-right paragraph out of its typed order: a right-to-left
+/// letter, an Arabic number (class AN: Arabic-Indic digits and the Arabic number signs, which W7
+/// never turns left to right, UPS-20), or a right-to-left embedding, override or isolate.
+fn reorders(c: char) -> bool {
+    use unicode_bidi::BidiClass::{AN, RLE, RLI, RLO};
+    // Nothing before the Arabic block is any of these, outside the Hebrew letters `is_rtl` takes.
+    wordcraft_fonts::is_rtl(c) || (c >= '\u{600}' && matches!(unicode_bidi::bidi_class(c), AN | RLE | RLO | RLI))
+}
+
 /// Bidi embedding levels per byte of `text` (UAX #9 rules up to I2), or empty when the
-/// paragraph is left to right and has no right-to-left characters.
+/// paragraph is left to right and nothing in it reads right to left ([`reorders`]).
 pub fn bidi_levels(text: &str, rtl_para: bool) -> Vec<u8> {
-    if !rtl_para && !text.chars().any(wordcraft_fonts::is_rtl) {
+    if !rtl_para && !text.chars().any(reorders) {
         return Vec::new();
     }
     let level = if rtl_para { unicode_bidi::Level::rtl() } else { unicode_bidi::Level::ltr() };
@@ -50,7 +59,7 @@ pub fn bidi_levels(text: &str, rtl_para: bool) -> Vec<u8> {
 /// opposite directions and take the paragraph's level (rule N2), so a space after a Persian word
 /// stays between the two.
 fn keep_latin_text_together(text: &str, base: u8, levels: &mut [u8]) {
-    use unicode_bidi::BidiClass::{AL, AN, B, BN, CS, EN, ES, ET, FSI, L, LRE, LRI, LRO, NSM, ON, PDF, PDI, R, RLE, RLI, RLO, S, WS};
+    use unicode_bidi::BidiClass::{AL, B, BN, CS, EN, ES, ET, FSI, L, LRE, LRI, LRO, NSM, ON, PDF, PDI, R, RLE, RLI, RLO, S, WS};
     let chars: Vec<(usize, char, unicode_bidi::BidiClass)> = text.char_indices().map(|(i, c)| (i, c, unicode_bidi::bidi_class(c))).collect();
     let stop = |c: &unicode_bidi::BidiClass| matches!(c, R | AL | B | S | LRE | RLE | LRO | RLO | PDF | LRI | RLI | FSI | PDI);
     let sentence_end = |c: char| matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | '…' | '،' | '؛' | '؟');
@@ -72,7 +81,9 @@ fn keep_latin_text_together(text: &str, base: u8, levels: &mut [u8]) {
     }
     for seg in chars.split(|(_, _, c)| stop(c)) {
         let Some(first) = seg.iter().position(|(_, _, c)| *c == L) else { continue };
-        let Some(last) = seg.iter().rposition(|(_, _, c)| matches!(c, L | EN | AN)) else { continue };
+        // The span ends at the last letter or European digit: an Arabic number (AN) after it keeps
+        // its UAX #9 level, so a list of them reads right to left (UPS-20).
+        let Some(last) = seg.iter().rposition(|(_, _, c)| matches!(c, L | EN)) else { continue };
         let word_start = seg.get(..first).and_then(|s| s.iter().rposition(|(_, _, c)| *c == WS)).map_or(0, |k| k + 1);
         let start = seg.get(word_start..first).and_then(|s| s.iter().position(|&(_, c, _)| !sentence_end(c))).map_or(first, |k| word_start + k);
         let word_end = seg.get(last..).and_then(|s| s.iter().position(|(_, _, c)| *c == WS)).map_or(seg.len(), |k| last + k);
