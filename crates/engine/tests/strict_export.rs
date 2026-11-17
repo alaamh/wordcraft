@@ -129,13 +129,22 @@ fn strict_is_for_pdf_and_png_outputs_only() {
     std::fs::remove_dir_all(d).unwrap();
 }
 
+/// The report without its `substituted_fonts`, which depend on the host's fonts (the default
+/// font may be a substitute here).
+fn without_fonts(r: &Value) -> Value {
+    let mut r = r.clone();
+    r.as_object_mut().unwrap().remove("substituted_fonts");
+    r
+}
+
 #[test]
 fn strict_report_has_the_schema_1_shape() {
     let c = uncovered();
     let mut s = Session::new(Document::from_text(&format!("a{c}b{c}")));
     let r = s.run("file.strictReport", &json!({})).unwrap();
+    assert!(r["substituted_fonts"].is_array(), "{r}");
     assert_eq!(
-        r,
+        without_fonts(&r),
         json!({
             "schema": 1,
             "strict": "failed",
@@ -146,6 +155,7 @@ fn strict_report_has_the_schema_1_shape() {
             "total_missing_pictures": 0,
             "glyphs_truncated": false,
             "pictures_truncated": false,
+            "fonts_strict": false,
         })
     );
     let png = s.run("file.strictReport", &json!({"page": 1})).unwrap();
@@ -155,8 +165,8 @@ fn strict_report_has_the_schema_1_shape() {
     let mut ok = Session::new(Document::from_text("fine"));
     let r = ok.run("file.strictReport", &json!({})).unwrap();
     assert_eq!(
-        r,
-        json!({"schema": 1, "strict": "passed", "missing_glyphs": [], "missing_pictures": [], "truncated": false, "total_missing_glyphs": 0, "total_missing_pictures": 0, "glyphs_truncated": false, "pictures_truncated": false})
+        without_fonts(&r),
+        json!({"schema": 1, "strict": "passed", "missing_glyphs": [], "missing_pictures": [], "truncated": false, "total_missing_glyphs": 0, "total_missing_pictures": 0, "glyphs_truncated": false, "pictures_truncated": false, "fonts_strict": false})
     );
 }
 
@@ -321,4 +331,90 @@ fn strict_off_gives_the_same_png_as_before_even_with_a_missing_character() {
     assert!(png[0].starts_with(b"\x89PNG"));
     assert_eq!(png[0], png[1]);
     std::fs::remove_dir_all(d).unwrap();
+}
+
+/// A document whose one paragraph asks for `font`.
+fn doc_in(text: &str, font: &str) -> Document {
+    let mut doc = Document::new();
+    doc.body = vec![wordcraft_doc::para_block(wordcraft_doc::Paragraph::with_text(
+        text,
+        wordcraft_doc::CharProps { font: Some(font.into()), ..Default::default() },
+    ))];
+    doc
+}
+
+/// A family no host has, with no Serif or Mono in its name.
+const ABSENT: &str = "Wordcraft Absent Face";
+
+#[test]
+fn the_report_lists_substituted_fonts_and_strict_alone_still_passes() {
+    let d = dir("fontslisted");
+    let mut s = Session::new(doc_in("hello", ABSENT));
+    let r = s.run("file.strictReport", &json!({})).unwrap();
+    assert_eq!(r["strict"], "passed", "{r}");
+    assert_eq!(r["fonts_strict"], false, "{r}");
+    let fonts = r["substituted_fonts"].as_array().expect("substituted_fonts");
+    assert_eq!(fonts.len(), 1, "{r}");
+    assert_eq!(fonts[0]["requested"], ABSENT);
+    assert_eq!(fonts[0]["metric_compatible"], false);
+    assert!(!fonts[0]["used"].as_array().unwrap().is_empty(), "{r}");
+    // The page report lists them too.
+    let page = s.run("file.strictReport", &json!({"page": 1})).unwrap();
+    assert_eq!(page["substituted_fonts"][0]["requested"], ABSENT, "{page}");
+    // `strict` alone keeps its meaning: a substitute is not a refusal.
+    let pdf = d.join("out.pdf");
+    s.run("file.exportPdf", &json!({"path": pdf, "strict": true})).unwrap();
+    assert!(pdf.exists());
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn strict_fonts_refuses_a_substituted_font_and_writes_nothing() {
+    let d = dir("fontsrefused");
+    let mut s = Session::new(doc_in("hello", ABSENT));
+    let pdf = d.join("out.pdf");
+    let png = d.join("out.png");
+    // `strictFonts` implies `strict`.
+    let msg = refused(s.run("file.exportPdf", &json!({"path": pdf, "strictFonts": true})));
+    assert!(msg.contains(ABSENT), "{msg}");
+    assert!(msg.contains("not installed"), "{msg}");
+    refused(s.run("file.save", &json!({"path": pdf, "strict": true, "strictFonts": true})));
+    refused(s.run("file.saveAs", &json!({"path": pdf, "strictFonts": true})));
+    refused(s.run("file.exportPng", &json!({"path": png, "strictFonts": true})));
+    assert!(!pdf.exists() && !png.exists());
+    let r = s.run("file.strictReport", &json!({"strictFonts": true})).unwrap();
+    assert_eq!(r["strict"], "failed", "{r}");
+    assert_eq!(r["fonts_strict"], true, "{r}");
+    let lines = wordcraft_engine::strict::lines_from_json(&r);
+    assert!(lines.iter().any(|l| l.contains(ABSENT)), "{lines:?}");
+    // `strictFonts` is for a PDF or a page image only, as `strict` is.
+    assert!(matches!(s.run("file.saveAs", &json!({"path": d.join("out.docx"), "strictFonts": true})), Err(CmdError::Params(_))));
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn strict_fonts_passes_a_document_in_installed_fonts() {
+    let d = dir("fontsok");
+    // The family the default font resolves to here is installed, whatever it is.
+    let installed = wordcraft_fonts::word::resolve(&Document::default().settings.minor_font, false, false).face.get().family.clone();
+    let mut s = Session::new(doc_in("hello", &installed));
+    let r = s.run("file.strictReport", &json!({"strictFonts": true})).unwrap();
+    assert_eq!(r["strict"], "passed", "{r}");
+    assert_eq!(r["substituted_fonts"], json!([]), "{r}");
+    let pdf = d.join("out.pdf");
+    s.run("file.exportPdf", &json!({"path": pdf, "strictFonts": true})).unwrap();
+    assert!(pdf.exists());
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn a_metric_twin_is_listed_but_does_not_fail_strict_fonts() {
+    use wordcraft_engine::strict::{StrictReport, SubstitutedFont};
+    let twin = SubstitutedFont { requested: "Calibri".into(), used: vec!["Carlito".into()], metric_compatible: true };
+    let mut report = StrictReport { fonts: vec![twin], fonts_strict: true, ..Default::default() };
+    assert!(report.passed());
+    assert_eq!(report.to_json()["substituted_fonts"][0]["used"], json!(["Carlito"]));
+    report.fonts[0].metric_compatible = false;
+    assert!(!report.passed());
+    assert!(report.refusal().contains("Calibri (drawn in Carlito)"), "{}", report.refusal());
 }

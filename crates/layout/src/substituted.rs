@@ -3,6 +3,7 @@
 //! ([`ParaLayout::substituted`](crate::ParaLayout::substituted)).
 
 use std::collections::HashSet;
+use std::ops::RangeInclusive;
 use std::sync::Arc;
 
 use wordcraft_fonts::FaceRef;
@@ -20,8 +21,14 @@ impl DocLayout {
     /// out no headers or footers). Chart and SmartArt labels, drawn apart from paragraphs, aren't
     /// included. Each (font, face) pair once, in the order first met, at most [`MAX_SUBSTITUTED`].
     pub fn substituted_fonts(&self) -> Vec<(String, FaceRef)> {
+        self.substituted_fonts_on(None)
+    }
+
+    /// [`substituted_fonts`](Self::substituted_fonts) on `pages` only (0-based; `None` is every
+    /// page): what a page image of those pages shows. A paragraph split over pages counts on each.
+    pub fn substituted_fonts_on(&self, pages: Option<RangeInclusive<usize>>) -> Vec<(String, FaceRef)> {
         let mut w = Walk { paras: HashSet::new(), pairs: HashSet::new(), out: Vec::new() };
-        for p in &self.pages {
+        for (_, p) in self.pages.iter().enumerate().filter(|(n, _)| pages.as_ref().is_none_or(|r| r.contains(n))) {
             for items in [&p.items, &p.header, &p.footer] {
                 w.walk(items);
             }

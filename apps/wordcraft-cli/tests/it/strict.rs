@@ -491,3 +491,45 @@ fn a_metafile_page_background_fails_strict_for_png_but_not_for_pdf() {
     assert!(pdf.exists());
     std::fs::remove_dir_all(d).unwrap();
 }
+
+/// A JSON document whose one paragraph asks for `font`.
+fn json_in_font(d: &Path, text: &str, font: &str) -> PathBuf {
+    let mut doc = Document::new();
+    doc.body = vec![wordcraft_doc::para_block(wordcraft_doc::Paragraph::with_text(
+        text,
+        wordcraft_doc::CharProps { font: Some(font.into()), ..Default::default() },
+    ))];
+    let path = d.join("font.json");
+    std::fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
+    path
+}
+
+#[test]
+fn strict_fonts_refuses_a_font_that_is_not_installed_with_exit_3_and_no_file() {
+    let d = dir("strictfonts");
+    let input = json_in_font(&d, "hello", "Wordcraft Absent Face");
+    for out in ["out.pdf", "out.png"] {
+        let o = d.join(out);
+        // `--strict` alone passes: a substitute draws every character.
+        let plain = convert(&input, &o, true);
+        assert!(plain.status.success(), "{}", stderr(&plain));
+        std::fs::remove_file(&o).unwrap();
+        let r = Command::new(env!("CARGO_BIN_EXE_wordcraft-cli")).arg("convert").arg(&input).arg(&o).arg("--strict-fonts").output().unwrap();
+        assert_eq!(r.status.code(), Some(3), "{out}: {}", stderr(&r));
+        assert!(!o.exists(), "{out} was written");
+        assert!(stderr(&r).contains("font(s) not installed: Wordcraft Absent Face"), "{}", stderr(&r));
+        let json = report_json(&r);
+        assert_eq!(json["fonts_strict"], true);
+        assert_eq!(json["substituted_fonts"][0]["requested"], "Wordcraft Absent Face");
+    }
+    // render takes it as well.
+    let o = d.join("page.png");
+    let r = render(&input, &o, &["--strict-fonts"]);
+    assert_eq!(r.status.code(), Some(3), "{}", stderr(&r));
+    assert!(!o.exists());
+    // Like --strict, only for a .pdf or .png output.
+    let r =
+        Command::new(env!("CARGO_BIN_EXE_wordcraft-cli")).arg("convert").arg(&input).arg(d.join("out.docx")).arg("--strict-fonts").output().unwrap();
+    assert_eq!(r.status.code(), Some(1), "{}", stderr(&r));
+    std::fs::remove_dir_all(d).unwrap();
+}
