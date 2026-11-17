@@ -4,7 +4,7 @@ use super::face::{FontBytes, FontFace};
 #[cfg(not(target_arch = "wasm32"))]
 use super::names::{CatalogEntry, file_face_names, style_italic, style_weight};
 use super::names::{LocalName, MAX_FAMILY_NAME, MAX_FILE_FACES, enumerate_faces, make_face, name_language_matches};
-use super::{Arc, FontDb, HashMap};
+use super::{Arc, FontDb, HashMap, MAX_ALIAS_NAME, MAX_FAMILY_ALIASES};
 
 impl FontDb {
     /// Family names available (loaded plus cataloged system fonts), sorted and deduplicated. Like
@@ -63,9 +63,61 @@ impl FontDb {
         v
     }
 
+    /// Map family names documents ask for to installed families (alias, family): text set in an
+    /// alias is drawn in that family's faces as if it were installed under the alias, and is no
+    /// longer a substitution. "Dubai" = "Dubai W23" uses fonts whose licence forbids a renamed
+    /// copy under the name documents use. Replaces the table; names match whatever their case.
+    /// At most [`MAX_FAMILY_ALIASES`] pairs, each name 1 to [`MAX_ALIAS_NAME`] characters with no
+    /// control character, and an alias never itself; a bad table is refused whole.
+    pub fn set_family_aliases(&self, pairs: &[(String, String)]) -> Result<(), String> {
+        if pairs.len() > MAX_FAMILY_ALIASES {
+            return Err(format!("at most {MAX_FAMILY_ALIASES} font aliases"));
+        }
+        let good = |name: &str| {
+            let trimmed = name.trim();
+            !trimmed.is_empty() && trimmed.chars().count() <= MAX_ALIAS_NAME && !trimmed.chars().any(char::is_control)
+        };
+        let mut table: Vec<(String, String)> = Vec::with_capacity(pairs.len());
+        for (from, to) in pairs {
+            if !good(from) || !good(to) {
+                return Err(format!("a font alias name is 1 to {MAX_ALIAS_NAME} characters with no control character"));
+            }
+            let (from, to) = (from.trim(), to.trim());
+            if from.eq_ignore_ascii_case(to) {
+                return Err("a font alias cannot name its own family".into());
+            }
+            match table.iter_mut().find(|(f, _)| f.eq_ignore_ascii_case(from)) {
+                Some(entry) => entry.1 = to.to_string(),
+                None => table.push((from.to_string(), to.to_string())),
+            }
+        }
+        *self.aliases.write().unwrap_or_else(std::sync::PoisonError::into_inner) = table;
+        self.fonts_changed();
+        Ok(())
+    }
+
+    /// The (alias, family) table [`FontDb::set_family_aliases`] set.
+    pub fn family_aliases(&self) -> Vec<(String, String)> {
+        self.aliases.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
+    /// The family `family` is an alias of, if any.
+    fn alias_of(&self, family: &str) -> Option<String> {
+        let family = family.trim();
+        self.aliases
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .find(|(f, _)| f.eq_ignore_ascii_case(family))
+            .map(|(_, to)| to.clone())
+    }
+
     /// The English family a localized family name stands for (宋体 → SimSun), when no face has
     /// `family` as its English name. `None` for names no font has.
     pub fn english_family(&self, family: &str) -> Option<String> {
+        if let Some(to) = self.alias_of(family) {
+            return Some(to);
+        }
         let hit = |names: &[LocalName]| names.iter().find(|n| n.name.eq_ignore_ascii_case(family)).map(|n| n.english.clone());
         if let Some(e) = self.read_faces().iter().find_map(|f| hit(&f.local_names)) {
             return Some(e);

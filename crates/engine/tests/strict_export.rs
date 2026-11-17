@@ -418,3 +418,25 @@ fn a_metric_twin_is_listed_but_does_not_fail_strict_fonts() {
     assert!(!report.passed());
     assert!(report.refusal().contains("Calibri (drawn in Carlito)"), "{}", report.refusal());
 }
+
+#[test]
+fn a_font_alias_draws_the_family_in_an_installed_one_and_strict_fonts_passes() {
+    // The only test in this process that sets the (process-wide) alias table.
+    let alias = "Wordcraft Alias Doc Face";
+    let installed = wordcraft_fonts::FALLBACK_FAMILY;
+    let mut s = Session::new(doc_in("hello", alias));
+    assert_eq!(s.run("file.strictReport", &json!({"strictFonts": true})).unwrap()["strict"], "failed");
+    let set = s.run("font.aliases", &json!({"aliases": {alias: installed}})).unwrap();
+    assert_eq!(set["aliases"], json!({alias: installed}));
+    assert_eq!(s.run("font.aliases", &json!({})).unwrap()["aliases"], json!({alias: installed}), "no `aliases`: the table as it is");
+    let r = s.run("file.strictReport", &json!({"strictFonts": true})).unwrap();
+    assert_eq!(r["strict"], "passed", "{r}");
+    assert_eq!(r["substituted_fonts"], json!([]), "{r}");
+    // A bad table is a parameter error and keeps the one set.
+    assert!(matches!(s.run("font.aliases", &json!({"aliases": {alias: alias}})), Err(CmdError::Params(_))));
+    assert!(matches!(s.run("font.aliases", &json!({"aliases": {"x": 3}})), Err(CmdError::Params(_))));
+    assert_eq!(s.run("font.aliases", &json!({})).unwrap()["aliases"], json!({alias: installed}));
+    // An empty table removes them: the family is a substitute again.
+    s.run("font.aliases", &json!({"aliases": {}})).unwrap();
+    assert_eq!(s.run("file.strictReport", &json!({"strictFonts": true})).unwrap()["strict"], "failed");
+}

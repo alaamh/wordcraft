@@ -207,6 +207,14 @@ They do not fail `--strict`. `convert --strict-fonts` and `render --strict-fonts
 substitute that measures differently (`fonts_strict` is then true and stderr has a
 `strict: N font(s) not installed: …` line); a metric twin or a symbol font passes.
 
+`--font-alias ALIAS=FAMILY` on `convert` and `render` (repeatable; engine `font.aliases
+{"aliases": {ALIAS: FAMILY}}`, which also works in the web build's page API) draws text set in
+ALIAS in the installed FAMILY's faces, as if it were installed under that name, much as Word's
+Font Substitution setting does: `--font-alias "Dubai=Dubai W23"` uses fonts whose licence does
+not allow a renamed copy under the name documents ask for. Text in an alias is then no
+substitution, for the strict report too. At most 64 aliases; a bad one is a usage error (exit 1)
+before the input is read. fontconfig's own rules are not read.
+
 Web: `cd apps/wordcraft-web && trunk serve`, then open <http://127.0.0.1:8771/?sample>.
 
 ## For agents: CLI and MCP
