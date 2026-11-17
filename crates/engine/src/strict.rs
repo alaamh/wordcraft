@@ -1,5 +1,7 @@
 //! Strict export (#6005): the report of what a PDF or PNG would leave out silently (characters no
 //! face can draw, pictures that are missing or can't be decoded), and the refusal built from it.
+//! The report also lists the fonts the text asks for that aren't installed, with the faces drawn
+//! instead; `strictFonts` makes those a refusal too, metric twins (Carlito for Calibri) apart.
 //!
 //! The check runs on the layout and display options the export itself uses, so what it reports is
 //! what the output lacks.
@@ -30,12 +32,35 @@ pub struct StrictReport {
     pub total_glyphs: usize,
     /// Pictures found missing, those past the list's cap included.
     pub total_pictures: u64,
+    /// The fonts the text asks for that aren't installed, in name order (at most
+    /// `wordcraft_layout::MAX_SUBSTITUTED` pairs looked at).
+    pub fonts: Vec<SubstitutedFont>,
+    /// `strictFonts`: a font drawn in a substitute that measures differently fails the report.
+    pub fonts_strict: bool,
+}
+
+/// A font the text asks for that isn't installed, and what it is drawn in instead.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SubstitutedFont {
+    /// The family the document asks for.
+    pub requested: String,
+    /// The families drawn instead: the substitute, then fallback faces for characters it lacks.
+    pub used: Vec<String>,
+    /// The substitute measures like the font (or the font is a symbol font drawn as Unicode on
+    /// purpose): line breaks don't move, so `strictFonts` lets it pass.
+    pub metric_compatible: bool,
 }
 
 impl StrictReport {
     /// Nothing is missing: the strict export passes.
     pub fn passed(&self) -> bool {
-        self.glyphs.is_empty() && self.pictures.is_empty() && !self.truncated()
+        self.glyphs.is_empty() && self.pictures.is_empty() && !self.truncated() && self.failing_fonts().next().is_none()
+    }
+
+    /// The fonts that fail the report: with `fonts_strict`, those whose substitute measures
+    /// differently; none otherwise.
+    fn failing_fonts(&self) -> impl Iterator<Item = &SubstitutedFont> {
+        self.fonts.iter().filter(move |f| self.fonts_strict && !f.metric_compatible)
     }
 
     /// Either list was cut at its cap.
@@ -55,6 +80,8 @@ impl StrictReport {
             "total_missing_pictures": self.total_pictures,
             "glyphs_truncated": self.glyphs_truncated,
             "pictures_truncated": self.pictures_truncated,
+            "substituted_fonts": self.fonts.iter().map(|f| json!({"requested": f.requested, "used": f.used, "metric_compatible": f.metric_compatible})).collect::<Vec<_>>(),
+            "fonts_strict": self.fonts_strict,
         })
     }
 
@@ -64,7 +91,11 @@ impl StrictReport {
         let glyphs: Vec<(String, u64)> = self.glyphs.iter().map(|(c, n)| (code_point(*c), *n)).collect();
         let pictures: Vec<(String, String, String)> =
             self.pictures.iter().map(|p| (p.part.clone(), story_label(&p.story).to_string(), p.reason.label().to_string())).collect();
-        human_parts(&glyphs, &pictures, (self.glyphs_truncated, self.pictures_truncated), (self.total_glyphs as u64, self.total_pictures))
+        let fonts: Vec<(String, Vec<String>)> = self.failing_fonts().map(|f| (f.requested.clone(), f.used.clone())).collect();
+        let mut out =
+            human_parts(&glyphs, &pictures, (self.glyphs_truncated, self.pictures_truncated), (self.total_glyphs as u64, self.total_pictures));
+        out.extend(font_part(&fonts));
+        out
     }
 
     /// The human lines, each `strict: …`.
@@ -104,6 +135,16 @@ fn human_parts(glyphs: &[(String, u64)], pictures: &[(String, String, String)], 
     out
 }
 
+/// The human line for fonts that fail a `strictFonts` report: (requested, families drawn instead).
+fn font_part(fonts: &[(String, Vec<String>)]) -> Option<String> {
+    if fonts.is_empty() {
+        return None;
+    }
+    let list: Vec<String> =
+        fonts.iter().map(|(font, used)| if used.is_empty() { font.clone() } else { format!("{font} (drawn in {})", used.join(", ")) }).collect();
+    Some(format!("{} font(s) not installed: {}", fonts.len(), list.join("; ")))
+}
+
 /// The `strict: …` human lines of a report in its JSON form (what `file.strictReport` returns).
 /// Anything the JSON lacks is left out.
 pub fn lines_from_json(report: &Value) -> Vec<String> {
@@ -126,7 +167,30 @@ pub fn lines_from_json(report: &Value) -> Vec<String> {
     };
     let total = |k: &str, listed: usize| report.get(k).and_then(Value::as_u64).unwrap_or(listed as u64);
     let totals = (total("total_missing_glyphs", glyphs.len()), total("total_missing_pictures", pictures.len()));
-    human_parts(&glyphs, &pictures, (glyphs_cut, pictures_cut), totals).into_iter().map(|p| format!("strict: {p}")).collect()
+    let fonts: Vec<(String, Vec<String>)> = if flag("fonts_strict") {
+        report
+            .get("substituted_fonts")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter(|f| !f.get("metric_compatible").and_then(Value::as_bool).unwrap_or(false))
+                    .map(|f| {
+                        let used = f
+                            .get("used")
+                            .and_then(Value::as_array)
+                            .map(|u| u.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                            .unwrap_or_default();
+                        (text(f, "requested"), used)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let mut out = human_parts(&glyphs, &pictures, (glyphs_cut, pictures_cut), totals);
+    out.extend(font_part(&fonts));
+    out.into_iter().map(|p| format!("strict: {p}")).collect()
 }
 
 /// The words for a JSON reason code; a code this version does not know is shown as it is.
@@ -155,6 +219,7 @@ pub fn strict_report(
     output: StrictOutput,
 ) -> StrictReport {
     let mut missing = lay.missing_glyphs(doc, display, pages.clone());
+    let pages_for_fonts = pages.clone();
     let any_page = lay.pages.iter().enumerate().any(|(n, _)| pages.as_ref().is_none_or(|r| r.contains(&n)));
     if any_page && let Some(wm) = &doc.settings.watermark {
         let max = match output {
@@ -180,6 +245,10 @@ pub fn strict_report(
         pictures.push(p);
     }
     let total_pictures = doc.missing_pictures.total.saturating_add(undecodable_total).saturating_sub(overlap).max(pictures.len() as u64);
+    let fonts = crate::cmd::font::missing_fonts_on(doc, lay, pages_for_fonts)
+        .into_iter()
+        .map(|f| SubstitutedFont { requested: f.font, used: f.shown_as, metric_compatible: f.metric_compatible })
+        .collect();
     StrictReport {
         glyphs: missing.chars,
         pictures,
@@ -187,6 +256,8 @@ pub fn strict_report(
         pictures_truncated,
         total_glyphs: missing.total,
         total_pictures,
+        fonts,
+        fonts_strict: false,
     }
 }
 
@@ -215,7 +286,9 @@ pub(crate) fn png_display() -> DisplayOptions {
 pub(crate) fn pdf_report(doc: &Document, opts: &ExportOptions) -> StrictReport {
     let pdf = pdf_options(opts);
     let lay = wordcraft_layout::layout(doc, &mut LayoutCache::new(), &pdf.layout_options());
-    strict_report(doc, &lay, &pdf.display_options(), None, StrictOutput::Pdf)
+    let mut report = strict_report(doc, &lay, &pdf.display_options(), None, StrictOutput::Pdf);
+    report.fonts_strict = opts.strict_fonts;
+    report
 }
 
 /// The PDF of `doc`; with `opts.strict`, only if nothing is missing, laid out once for the check
@@ -226,7 +299,8 @@ pub(crate) fn export_pdf(doc: &Document, opts: &ExportOptions) -> Result<Vec<u8>
         return wordcraft_pdf::export(doc, &pdf).map_err(|e| e.to_string());
     }
     let lay = wordcraft_layout::layout(doc, &mut LayoutCache::new(), &pdf.layout_options());
-    let report = strict_report(doc, &lay, &pdf.display_options(), None, StrictOutput::Pdf);
+    let mut report = strict_report(doc, &lay, &pdf.display_options(), None, StrictOutput::Pdf);
+    report.fonts_strict = opts.strict_fonts;
     if !report.passed() {
         return Err(report.refusal());
     }

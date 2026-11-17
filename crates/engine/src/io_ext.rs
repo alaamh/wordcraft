@@ -124,7 +124,8 @@ pub fn render_png(doc: &Document, page: usize, scale: f32, opts: &crate::io::Exp
     let p = l.pages.get(page).ok_or_else(|| format!("no page {}", page + 1))?;
     if opts.strict {
         let display = page_image_options(opts).display;
-        let report = crate::strict::strict_report(doc, &l, &display, Some(page..=page), wordcraft_layout::StrictOutput::Png);
+        let mut report = crate::strict::strict_report(doc, &l, &display, Some(page..=page), wordcraft_layout::StrictOutput::Png);
+        report.fonts_strict = opts.strict_fonts;
         if !report.passed() {
             return Err(report.refusal());
         }

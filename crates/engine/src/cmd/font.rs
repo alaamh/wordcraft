@@ -166,9 +166,15 @@ pub fn warns(font: &str, substitute: &str) -> bool {
 /// footers in Web, Draft or Read view), in every story on its pages, list labels and field
 /// results included. Names differing only in case are one font.
 pub fn missing_fonts(doc: &Document, layout: &DocLayout) -> Vec<MissingFont> {
+    missing_fonts_on(doc, layout, None)
+}
+
+/// [`missing_fonts`] on `pages` only (0-based; `None` is every page): what the strict report of
+/// a page image lists.
+pub fn missing_fonts_on(doc: &Document, layout: &DocLayout, pages: Option<std::ops::RangeInclusive<usize>>) -> Vec<MissingFont> {
     // By key: in name order, case variants merged.
     let mut out: std::collections::BTreeMap<String, MissingFont> = std::collections::BTreeMap::new();
-    for (recorded, face) in layout.substituted_fonts() {
+    for (recorded, face) in layout.substituted_fonts_on(pages) {
         let family = face.get().family.clone();
         let font = shown_name(&recorded);
         let m = out.entry(font_key(font)).or_insert_with(|| MissingFont {
