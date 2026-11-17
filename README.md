@@ -175,7 +175,7 @@ output type, checked before the input is read) and 3 (strict refusal). On exit 3
 wordcraft-cli convert in.docx out.pdf --strict
 # wordcraft-cli: strict: 1 character cannot be drawn: U+2D30 (×3)
 # wordcraft-cli: strict: 1 picture(s) left out: word/media/image2.bin (header2.xml): unsupported format
-# {"schema":1,"strict":"failed","missing_glyphs":[{"cp":"U+2D30","count":3}],"missing_pictures":[{"part":"word/media/image2.bin","source_part":"word/header2.xml","reason":"unsupported_format"}],"truncated":false,"total_missing_glyphs":1,"total_missing_pictures":1,"glyphs_truncated":false,"pictures_truncated":false}
+# {"schema":1,"strict":"failed","missing_glyphs":[{"cp":"U+2D30","count":3}],"missing_pictures":[{"part":"word/media/image2.bin","source_part":"word/header2.xml","reason":"unsupported_format"}],"truncated":false,"total_missing_glyphs":1,"total_missing_pictures":1,"glyphs_truncated":false,"pictures_truncated":false,"substituted_fonts":[],"fonts_strict":false}
 ```
 
 The JSON line (schema 1, also what `file.strictReport` returns) has `schema`, `strict`
@@ -197,7 +197,15 @@ fails only if no installed font maps it. The result depends on the fonts install
 loaded. Pictures dropped when a DOCX is opened (a missing part, an external target, or a `link only` picture with no embedded copy) are reported for DOCX input only. They have no page, so a PNG of any page is also refused for a missing or external picture anywhere in the document, unused headers included. `render --strict` checks only the page it
 writes (`--page`; `--scale` doesn't matter), prints nothing on stdout when it refuses, and reports the
 same way. The engine takes `strict: true` on `file.save`, `file.saveAs`, `file.exportPdf` and
-`file.exportPng`, and `file.strictReport {markup?, page?}` returns the report without writing.
+`file.exportPng`, and `file.strictReport {markup?, page?, strictFonts?}` returns the report without writing.
+
+The report also lists, under `substituted_fonts`, each font the drawn text asks for that is not
+installed (entries `{"requested", "used", "metric_compatible"}`: the family asked for, the
+families drawn instead, and whether the substitute measures like it, as Carlito does for Calibri).
+They do not fail `--strict`. `convert --strict-fonts` and `render --strict-fonts` (engine
+`strictFonts: true`, which sets `strict` too) also refuse, with exit 3, a font drawn in a
+substitute that measures differently (`fonts_strict` is then true and stderr has a
+`strict: N font(s) not installed: …` line); a metric twin or a symbol font passes.
 
 Web: `cd apps/wordcraft-web && trunk serve`, then open <http://127.0.0.1:8771/?sample>.
 
