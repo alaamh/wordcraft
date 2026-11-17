@@ -85,6 +85,36 @@ fn levels_for_persian_with_latin_and_numbers() {
     assert_eq!(lv[at("Hello سلام", 6)], 1);
 }
 
+/// Arabic-Indic digits and the Arabic comma are not letters, yet in a left-to-right paragraph they
+/// still read as UAX #9 says: an Arabic number (class AN) is not turned left to right by the text
+/// before it (W7 takes only European digits), and the comma and space between two of them read
+/// right to left with them (N1), so "and ١، ٢، ٣" is drawn "and ٣ ،٢ ،١", as a browser draws it.
+/// A paragraph with no right-to-left letter used to skip the algorithm and draw the list in the
+/// order it was typed, which a reader of the PDF then reads backwards (UPS-20).
+#[test]
+fn arabic_numbers_in_a_left_to_right_paragraph_read_right_to_left() {
+    crate::test_fonts();
+    // and ␠ ١ ، ␠ ٢ ، ␠ ٣: chars 0 to 10.
+    let s = "and ١، ٢، ٣";
+    let lv = bidi_levels(s, false);
+    assert_eq!(lv.len(), s.len(), "the algorithm runs although no letter is right to left");
+    let level = |n: usize| lv[at(s, n)];
+    assert_eq!((level(0), level(3)), (0, 0), "the English word and the space after it");
+    assert_eq!((level(4), level(7), level(10)), (2, 2, 2), "Arabic numbers");
+    assert_eq!((level(5), level(6), level(8), level(9)), (1, 1, 1, 1), "the commas and spaces between them");
+    let d = doc_of(&[(s, false)]);
+    let l = lay(&d);
+    let x = |n: usize| cluster_x(&l, 0, at(s, n));
+    assert!(x(0) < x(10), "the list comes after the English word");
+    assert!(x(10) < x(8) && x(8) < x(7) && x(7) < x(5) && x(5) < x(4), "drawn ٣ ،٢ ،١: {} {} {} {} {}", x(10), x(8), x(7), x(5), x(4));
+    // European digits after left-to-right text stay left to right, and skip the algorithm.
+    assert!(bidi_levels("Numbers 1, 2, 3", false).is_empty());
+    // A right-to-left override reorders left-to-right letters too.
+    let o = "x \u{202E}abc\u{202C}";
+    let lv = bidi_levels(o, false);
+    assert_eq!(lv.get(at(o, 3)).map(|l| l % 2), Some(1), "overridden letters are right to left: {lv:?}");
+}
+
 #[test]
 fn rtl_paragraph_is_right_aligned_and_reads_right_to_left() {
     crate::test_fonts();
