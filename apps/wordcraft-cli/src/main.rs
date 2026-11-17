@@ -17,7 +17,7 @@ const USAGE: &str = "\
 wordcraft-cli — WordCraft from the command line
 
 USAGE:
-  wordcraft-cli convert <in> <out> [--markup] [--update-fields] [--strict] [--strict-fonts] [--format wordml2003|flatopc]
+  wordcraft-cli convert <in> <out> [--markup] [--update-fields] [--strict] [--strict-fonts] [--font-alias A=F] [--format wordml2003|flatopc]
                                               convert between formats (docx, doc [read], pdf, odt, rtf, html, md, tex, txt, json, png,
                                               xml); --update-fields refreshes unlocked fields before saving
                                               (if protection blocks updates, they are skipped with a warning);
@@ -29,15 +29,17 @@ USAGE:
                                               if a character can't be drawn or a picture is missing or
                                               undecodable; the report is on stderr, with one JSON line;
                                               --strict-fonts is --strict, and also refuses a font the
-                                              text asks for that isn't installed (a metric twin passes)
+                                              text asks for that isn't installed (a metric twin passes);
+                                              --font-alias ALIAS=FAMILY (repeatable) draws text set in
+                                              ALIAS in the installed FAMILY, as if installed under ALIAS
   wordcraft-cli info <file>                   pages, words, paragraphs, properties (JSON)
   wordcraft-cli text <file>                   plain text
   wordcraft-cli inspect <file>                document structure (JSON)
-  wordcraft-cli render <file> <out.png> [--page N] [--scale S] [--strict] [--strict-fonts]
+  wordcraft-cli render <file> <out.png> [--page N] [--scale S] [--strict] [--strict-fonts] [--font-alias A=F]
                                               --strict writes nothing and exits 3 if a character on the
                                               page can't be drawn or a picture is missing or undecodable
                                               (report on stderr, as for convert --strict); --strict-fonts
-                                              as for convert
+                                              and --font-alias as for convert
   wordcraft-cli run [--file F | --template T] [--script FILE|-] [--cmd 'id={json}' …]
                     [--save OUT] [--page N] [--scale S] [--print] [--author NAME]
                                               run commands headlessly, then save (--author names
@@ -161,6 +163,33 @@ fn text_args<S: AsRef<OsStr>>(raw: &[S]) -> Result<(Vec<String>, Option<PathBuf>
 /// `WORDCRAFT_PASSWORD`, in that order. The file form exists because a password on a command line
 /// is readable by every other process on the machine; a trailing newline is dropped so a file
 /// written by `echo` works. Never logged, and never named in an error.
+/// `--font-alias ALIAS=FAMILY` (repeatable): text set in ALIAS is drawn in the installed FAMILY,
+/// as if installed under that name. Read before the input is, so a bad one is a usage error;
+/// `None` when there is none. Applied with [`set_font_aliases`].
+fn font_aliases(command: &str, args: &[String]) -> Result<Option<Value>, String> {
+    let mut table = serde_json::Map::new();
+    for (i, _) in args.iter().enumerate().filter(|(_, a)| *a == "--font-alias") {
+        let value = args.get(i + 1).filter(|v| !v.starts_with("--")).ok_or_else(|| format!("{command}: --font-alias needs ALIAS=FAMILY"))?;
+        let (from, to) =
+            value.split_once('=').ok_or_else(|| format!("{command}: --font-alias needs ALIAS=FAMILY, not {}", escape_text(value, false)))?;
+        if from.trim().is_empty() || to.trim().is_empty() {
+            return Err(format!("{command}: --font-alias needs ALIAS=FAMILY, both named"));
+        }
+        table.insert(from.to_string(), json!(to));
+    }
+    Ok((!table.is_empty()).then(|| json!({"aliases": table})))
+}
+
+/// Set the aliases [`font_aliases`] read (the engine's `font.aliases`) on the opened document.
+fn set_font_aliases(command: &str, s: &mut Session, aliases: Option<Value>) -> Result<(), String> {
+    match aliases {
+        Some(params) => {
+            s.run("font.aliases", &params).map(|_| ()).map_err(|e| format!("{command}: --font-alias: {}", escape_text(&e.to_string(), false)))
+        }
+        None => Ok(()),
+    }
+}
+
 fn password_from(args: &[String]) -> Result<Option<String>, String> {
     if let Some(password) = arg_value(args, "--password") {
         return Ok(Some(password));
@@ -347,12 +376,14 @@ const CONVERT_OPTIONS: &[OptionSpec] = &[
     OptionSpec { name: "--update-fields", takes_value: false },
     OptionSpec { name: "--strict", takes_value: false },
     OptionSpec { name: "--strict-fonts", takes_value: false },
+    OptionSpec { name: "--font-alias", takes_value: true },
     OptionSpec { name: "--password", takes_value: true },
     OptionSpec { name: "--password-file", takes_value: true },
 ];
 const RENDER_OPTIONS: &[OptionSpec] = &[
     OptionSpec { name: "--strict", takes_value: false },
     OptionSpec { name: "--strict-fonts", takes_value: false },
+    OptionSpec { name: "--font-alias", takes_value: true },
     OptionSpec { name: "--page", takes_value: true },
     OptionSpec { name: "--scale", takes_value: true },
     OptionSpec { name: "--password", takes_value: true },
@@ -526,8 +557,10 @@ fn run_convert(rest: &[String], open: impl Fn(&str, Option<&str>) -> Result<Sess
         let flag = if strict_fonts { "--strict-fonts" } else { "--strict" };
         return Err(format!("convert: {flag} needs a .pdf or .png output").into());
     }
+    let aliases = font_aliases("convert", rest)?;
     let password = password_from(rest)?;
     let mut s = open(&i, password.as_deref())?;
+    set_font_aliases("convert", &mut s, aliases)?;
     if rest.iter().any(|a| a == "--update-fields") {
         update_fields(&mut s)?;
     }
@@ -618,7 +651,9 @@ fn run<S: AsRef<OsStr>>(args: &[S]) -> Result<(), Failure> {
             let (i, o) = (i.to_string(), o.to_string());
             let page = parse_page_arg("render", &rest)?.unwrap_or(1);
             let scale = parse_scale_arg("render", &rest)?.unwrap_or(2.0);
+            let aliases = font_aliases("render", &rest)?;
             let mut s = open(&i, password.as_deref())?;
+            set_font_aliases("render", &mut s, aliases)?;
             let strict_fonts = rest.iter().any(|a| a == "--strict-fonts");
             let strict = strict_fonts || rest.iter().any(|a| a == "--strict");
             let mut params = json!({"path": o, "page": page, "scale": scale, "strict": strict, "strictFonts": strict_fonts});

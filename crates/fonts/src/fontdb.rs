@@ -42,6 +42,11 @@ pub(crate) use names::{last_resort_face, legacy_family};
 
 static GLOBAL: std::sync::OnceLock<FontDb> = std::sync::OnceLock::new();
 
+/// Most pairs [`FontDb::set_family_aliases`] takes.
+pub const MAX_FAMILY_ALIASES: usize = 64;
+/// Longest alias or family name, in characters, [`FontDb::set_family_aliases`] takes.
+pub const MAX_ALIAS_NAME: usize = 128;
+
 /// Process-wide font database.
 pub struct FontDb {
     faces: RwLock<Vec<Arc<FontFace>>>,
@@ -69,6 +74,9 @@ pub struct FontDb {
     user: RwLock<user::UserFonts>,
     /// Bumped whenever user fonts are added or removed ([`FontDb::generation`]).
     generation: AtomicU64,
+    /// Other names for installed families, (alias, family), as Word's Font Substitution setting
+    /// maps them ([`FontDb::set_family_aliases`]).
+    aliases: RwLock<Vec<(String, String)>>,
     /// The folders the system font scan reads (the platform's font folders for [`FontDb::global`]).
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     font_dirs: Vec<std::path::PathBuf>,
@@ -137,6 +145,7 @@ impl FontDb {
             catalog: RwLock::new(Vec::new()),
             user: RwLock::new(user::UserFonts::default()),
             generation: AtomicU64::new(0),
+            aliases: RwLock::new(Vec::new()),
             font_dirs,
             #[cfg(not(target_arch = "wasm32"))]
             cataloged: std::sync::OnceLock::new(),

@@ -471,3 +471,43 @@ fn named_instances_and_collection_members_are_capped() {
     // (under 0.1 s on a loaded machine) only backs up "read once", with room for a busy CI.
     assert!(started.elapsed() < std::time::Duration::from_secs(10), "{:?}", started.elapsed());
 }
+
+#[test]
+fn a_family_alias_resolves_to_the_installed_family_with_its_styles() {
+    let db = super::FontDb::with_font_dirs(vec![]);
+    db.set_system_fallback(false);
+    let alias = "Wordcraft Alias Test";
+    assert!(!db.has_family(alias));
+    let before = db.generation();
+    db.set_family_aliases(&[(alias.to_string(), super::face::FALLBACK_FAMILY.to_string())]).unwrap();
+    assert!(db.generation() > before, "an alias changes what lookups find");
+    assert!(db.has_family(alias));
+    assert!(db.has_family(&alias.to_uppercase()), "aliases match whatever their case");
+    let bold = db.face(alias, "Bold");
+    assert_eq!(bold.family, super::face::FALLBACK_FAMILY);
+    assert_eq!(bold.style, "Bold");
+    assert_eq!(db.family_aliases(), vec![(alias.to_string(), super::face::FALLBACK_FAMILY.to_string())]);
+    // A new table replaces the old one.
+    db.set_family_aliases(&[]).unwrap();
+    assert!(!db.has_family(alias));
+}
+
+#[test]
+fn bad_family_aliases_are_refused_and_change_nothing() {
+    let db = super::FontDb::with_font_dirs(vec![]);
+    let ok = ("Wordcraft Alias Kept".to_string(), super::face::FALLBACK_FAMILY.to_string());
+    db.set_family_aliases(std::slice::from_ref(&ok)).unwrap();
+    let long = "x".repeat(super::MAX_ALIAS_NAME + 1);
+    for bad in [
+        vec![(String::new(), "Source Sans 3".to_string())],
+        vec![("A".to_string(), " ".to_string())],
+        vec![("Same".to_string(), "same".to_string())],
+        vec![(long.clone(), "Source Sans 3".to_string())],
+        vec![("A".to_string(), long)],
+        vec![("Line\nBreak".to_string(), "Source Sans 3".to_string())],
+        (0..=super::MAX_FAMILY_ALIASES).map(|i| (format!("Alias {i}"), "Source Sans 3".to_string())).collect(),
+    ] {
+        assert!(db.set_family_aliases(&bad).is_err(), "{bad:?}");
+    }
+    assert_eq!(db.family_aliases(), vec![ok]);
+}
