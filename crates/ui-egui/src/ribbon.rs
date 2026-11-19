@@ -79,6 +79,10 @@ pub(crate) fn no_ribbon() -> RibbonOutput<String> {
 /// over a 3-point underline; its body stands on its own lighter fill, ruled above and below.
 const RIBBON_LOOK: RibbonLook = RibbonLook::new(32, 17).arrow(10).row(20).tabs(3).body();
 
+/// Where the ribbon keeps the time a click on a tab opened it while folded (egui temp data), so
+/// the double click that click may start doesn't fold it again (OFV-7).
+const OPENED_BY_A_CLICK: &str = "ribbon_opened_by_a_click";
+
 /// Draws the Read toolbar or the full ribbon, switching to and from the contextual Equation and
 /// Outlining tabs and showing the available tab strip. The output carries the record of the ribbon's
 /// controls for the keytips.
@@ -187,8 +191,17 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) -> RibbonOutput<String> {
                 custom_groups(row, app, &e.groups);
             }
         });
-    if collapsed != app.ui.ribbon_collapsed {
-        let _ = app.run("ui.collapseRibbon", json!({}));
+    let folded = app.ui.ribbon_collapsed;
+    let (time, delay) = (ui.input(|i| i.time), ui.ctx().options(|o| o.input_options.max_double_click_delay));
+    let opened_at = ui.ctx().data(|d| d.get_temp::<f64>(egui::Id::unique(OPENED_BY_A_CLICK)));
+    let toggled = collapsed != folded;
+    if toggled {
+        // A double click folds an open ribbon. On a folded one, its first click opened it already:
+        // it stays open, as Word's does (OFV-7).
+        let just_opened = !folded && opened_at.is_some_and(|at| time - at <= delay);
+        if !just_opened {
+            let _ = app.run("ui.collapseRibbon", json!({}));
+        }
     }
     // A click on a tab is reported as `shown`, a pick from the overflow menu as `picked`.
     if let Some(tab) = out.picked.clone().or_else(|| out.shown.clone())
@@ -202,6 +215,11 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) -> RibbonOutput<String> {
         if !by_key && !app.ui.backstage {
             app.canvas.focus_page_after_pass();
         }
+    }
+    // One click on another tab of a folded ribbon opened it (`ui.tab`, OFV-7), as GridCraft's and DeckCraft's do:
+    // remember when, so the double click this click may start leaves it open.
+    if folded && !toggled && !app.ui.ribbon_collapsed {
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(OPENED_BY_A_CLICK), time));
     }
     out
 }
