@@ -4357,3 +4357,56 @@ fn touchpad_and_mouse_scroll_speed_scaling_and_preferences() {
     assert_eq!(restored.ui.touchpad_scroll_speed, ScrollSpeed::Fast);
     assert_eq!(restored.ui.scroll_speed, ScrollSpeed::Fast);
 }
+
+/// The centre of ribbon tab `label`.
+fn tab_at(h: &egui_kittest::Harness<'static, WordApp>, label: &str) -> egui::Pos2 {
+    h.get_all_by_label(label).next().unwrap_or_else(|| panic!("no {label} tab")).rect().center()
+}
+
+/// Press and release at `p` `times` times, a frame apart (a double click for 2), then let a
+/// double click's time pass. The harness runs at 60 frames a second ([`frame_harness`]).
+fn click_at(h: &mut egui_kittest::Harness<'static, WordApp>, p: egui::Pos2, times: usize) {
+    let btn = |pressed| egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    h.event(egui::Event::PointerMoved(p));
+    h.run_steps(1);
+    for _ in 0..times {
+        h.event(btn(true));
+        h.run_steps(1);
+        h.event(btn(false));
+        h.run_steps(1);
+    }
+    h.run_steps(40);
+}
+
+/// [`harness`] at 60 frames a second, so two clicks a few frames apart make a double click.
+fn frame_harness(a: WordApp) -> egui_kittest::Harness<'static, WordApp> {
+    crate::test_harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0).build_eframe(|_| a)
+}
+
+/// OFV-7: one click on a tab opens a folded ribbon, as GridCraft's and DeckCraft's do, where it
+/// took a double click; a double click on a tab of the open ribbon still folds it, and a double
+/// click on a tab of a folded one opens it and leaves it open.
+#[test]
+fn one_click_on_a_tab_opens_a_folded_ribbon() {
+    let mut h = frame_harness(app());
+    h.run_steps(4);
+    h.state_mut().run("ui.collapseRibbon", json!({})).unwrap();
+    h.run_steps(3);
+    assert!(h.state().ui.ribbon_collapsed);
+    let insert = tab_at(&h, "Insert");
+    click_at(&mut h, insert, 1);
+    assert!(!h.state().ui.ribbon_collapsed, "one click on a tab opens the folded ribbon");
+    assert_eq!(h.state().ui.tab, "Insert");
+    // Where the tab is now that the ribbon is open.
+    let insert = tab_at(&h, "Insert");
+    click_at(&mut h, insert, 2);
+    assert!(h.state().ui.ribbon_collapsed, "a double click on a tab of the open ribbon folds it");
+    let home = tab_at(&h, "Home");
+    click_at(&mut h, home, 2);
+    assert!(!h.state().ui.ribbon_collapsed, "a double click on a tab of the folded ribbon opens it and it stays open");
+    assert_eq!(h.state().ui.tab, "Home");
+    // Programmatically too: choosing a tab shows it.
+    h.state_mut().run("ui.collapseRibbon", json!({})).unwrap();
+    h.state_mut().run("ui.tab", json!({"tab": "Layout"})).unwrap();
+    assert!(!h.state().ui.ribbon_collapsed, "ui.tab opens the folded ribbon on its tab");
+}
