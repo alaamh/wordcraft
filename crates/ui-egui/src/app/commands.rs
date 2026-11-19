@@ -567,6 +567,9 @@ impl WordApp {
                 } else {
                     self.ui.tab = tab;
                     self.ui.backstage = false;
+                    // A tab chosen on a folded ribbon opens it there, as one click does in
+                    // GridCraft and DeckCraft; Collapse the Ribbon folds it again.
+                    self.ui.ribbon_collapsed = false;
                 }
                 json!({"tab": self.ui.tab})
             }
