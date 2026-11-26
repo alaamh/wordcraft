@@ -256,6 +256,10 @@ const DISCORD_ICON: CustomVariant = CustomVariant::new::<IconButtonStyleKey>("wo
 /// window they give way by `step` (#5886, as the old bar's fit): at 1 the Discord button drops its label, at 2 the
 /// search shows its magnifier alone as well.
 fn trailing(app: &mut WordApp, ui: &mut Ui, step: usize) -> Option<egui::Rect> {
+    // A view-only viewer has no search, Discord or account (`VIEW_ONLY_HIDES`).
+    if app.session.view_only() {
+        return None;
+    }
     let mut rects = vec![super::search::show(app, ui, step >= 2)];
     if app.ui.show_discord {
         let tip = TooltipSpec::new(tl!("Join the ArtCraft community on Discord").to_string());

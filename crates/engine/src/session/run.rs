@@ -70,6 +70,9 @@ impl Session {
         {
             crate::cmd::md_source::before_command(self, id, mutates)?;
         }
+        if let Some(why) = crate::view_only::refusal(self, id, params) {
+            return Err(CmdError::Disabled(format!("{id}: {why}")));
+        }
         // Formatting Backspace carried over is for typing where the character was deleted: a
         // caret the front end moved itself (a click elsewhere) has left it behind (#6518).
         self.drop_stale_carried();
@@ -85,6 +88,7 @@ impl Session {
         } else if self.document_id == document_before {
             (self.pending, self.pending_at) = waiting_before;
         }
+        self.hold_view_only();
         result
     }
 

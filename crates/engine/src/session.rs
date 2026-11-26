@@ -261,6 +261,8 @@ pub struct Session {
     /// Where the last edits happened, oldest first (at most [`EDIT_MARKS`]), for Go Back
     /// (Shift+F5). Positions aren't mapped through later edits; they're clamped when used.
     edit_marks: Vec<Pos>,
+    /// The host's view-only lock ([`crate::view_only`]): on for the rest of the session.
+    pub(crate) view_only: bool,
     /// How many Go Back presses since the last edit (which place comes next).
     go_back_step: usize,
     /// The open documents other than the active one, in no particular order.
