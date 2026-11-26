@@ -425,6 +425,10 @@ impl WordApp {
         let moved = |app: &WordApp| app.windows.shown() != window;
         let t0 = monotonic_ms();
         let ctx = ui.ctx().clone();
+        // A view-only viewer never shows the File tab, whatever opened it (`VIEW_ONLY_HIDES`).
+        if self.session.view_only() {
+            self.ui.backstage = false;
+        }
         self.escape_free = self.dialog_host.is_empty()
             && !self.ui.backstage
             && !self.keytips_active

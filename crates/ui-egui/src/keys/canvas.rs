@@ -129,7 +129,7 @@ fn read_mode_input(app: &mut WordApp, ctx: &egui::Context, inputs: &[EditorInput
         }
         match e {
             // Not while a dialog or menu that takes Escape is open.
-            EditorInput::Cancel if app.escape_free => {
+            EditorInput::Cancel if app.escape_free && !app.session.view_only() => {
                 // Focus or Full Screen first (#1678), then Read Mode.
                 let id = crate::chrome::Screen::of(&app.session.view).exit_command().unwrap_or("view.printLayout");
                 let _ = app.run(id, json!({"value": false}));
@@ -677,6 +677,10 @@ pub(crate) fn window_cancel(app: &mut WordApp, ctx: &egui::Context) {
 /// the document (`canvas`) a selection, which Escape collapses first (`select.collapse`), as in a
 /// normal window.
 pub(super) fn leave_full_screen(app: &mut WordApp, ctx: &egui::Context, key: Key, m: Modifiers, canvas: bool) -> bool {
+    // A view-only viewer stays as its host set it up: Escape is the page's (`VIEW_ONLY_HIDES`).
+    if app.session.view_only() {
+        return false;
+    }
     let screen = crate::chrome::Screen::of(&app.session.view).exit_command();
     let Some(id) = screen.or(app.session.view.full_screen.then_some("view.fullScreen")) else { return false };
     if key != Key::Escape || !m.is_none() || !app.escape_free {

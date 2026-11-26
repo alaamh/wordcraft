@@ -248,6 +248,8 @@ impl Session {
             column_mode: _,
             widened: _,
             edit_marks: _,
+            // The host's view-only lock belongs to the session, and is not an edit.
+            view_only: _,
             go_back_step: _,
             // Shared by every open document.
             // Names the document it belongs to, so it never applies to another one.

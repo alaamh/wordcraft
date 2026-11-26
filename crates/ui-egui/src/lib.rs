@@ -27,6 +27,13 @@ macro_rules! tl {
 }
 
 pub mod a11y;
+
+/// What a view-only viewer (the lock, `file.viewOnly`) does not have at all: the File tab and its
+/// pages (Save, Share, Open, Options), the command search ("Search commands and help", in the
+/// title bar and in Full Screen View's bar), Share, the editing mode menu, the account button and
+/// the makers' Discord. Not drawn, refused as commands, and no key brings them back; Escape no
+/// longer leaves Full Screen View or Focus (FINDINGS UPS-12 in Ask AI).
+pub const VIEW_ONLY_HIDES: &[&str] = &["ui.backstage", "tools.search", "ui.discord"];
 pub mod a11y_pane;
 pub mod backstage;
 pub mod canvas;
@@ -586,5 +593,8 @@ pub(crate) fn rust_sources(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
 mod file_browser;
 #[cfg(test)]
 mod test_harness;
+#[cfg(test)]
+mod tests_view_only;
+
 #[cfg(test)]
 mod tests;

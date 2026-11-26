@@ -721,7 +721,12 @@ impl WordApp {
             *placed_picture = Self::placed_in_text(&r);
             r
         } else if data.is_some() {
-            self.run("file.open", with_data(json!({"path": name})))
+            let opened = self.run("file.open", with_data(json!({"path": name})));
+            // A host page hears whether its file opened (`Services::on_opened`).
+            if let Some(tell) = &self.services.on_opened {
+                tell(&name, opened.as_ref().map(|_| ()).map_err(String::as_str));
+            }
+            opened
         } else {
             self.open_file(&name, None)
         };
