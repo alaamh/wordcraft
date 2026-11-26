@@ -3,6 +3,8 @@
 //! the two transports are `craft-web-host`'s (storytold/craft-libs), the same contract as the
 //! other Craft apps' bridges, with the `wordcraft:` prefix. This module is WordCraft's part of it.
 //!
+//! - `?host=frame&origin=<origin>` (an `<iframe>` in a page of another origin, `crate::frame`)
+//!   talks to that parent only, at that origin only.
 //! - `?host=parent` (an `<iframe>`, such as a Nextcloud app) talks to the same-origin parent over
 //!   `postMessage`; `data-host="page"` on the canvas (the page's own document, no iframe) uses
 //!   DOM `CustomEvent`s on the canvas instead. `?host=parent` wins when both are present. With no
@@ -23,6 +25,9 @@
 //!     is now that file; the next Save sends its name with `false`.
 //!   - Save As or Export to a format that doesn't (PDF, Markdown, plain text), Export as PDF and
 //!     Export Page as PNG: `false`. They are copies; the document's file stays the same.
+//! - `wordcraft:opened` (to the host): `{ name }` once a document it sent is the one shown;
+//!   `wordcraft:failed` `{ error, open: true }` when it did not open (too large, not a document),
+//!   and what was shown before stays.
 //! - `wordcraft:dirty` whenever unsaved changes appear or go away, `wordcraft:failed` when the
 //!   app couldn't start.
 //!
@@ -64,6 +69,8 @@ thread_local! {
 #[derive(Clone)]
 pub struct Bridge {
     host: Rc<Host>,
+    /// Where page-mode messages go (and, framed by another origin, are carried from).
+    canvas: web_sys::HtmlCanvasElement,
 }
 
 impl Bridge {
@@ -71,7 +78,11 @@ impl Bridge {
     /// `data-host="page"` on the canvas, an unframed `?host=parent` page (it stays the normal app
     /// with downloads), or a parent on another origin.
     pub fn detect(canvas: &web_sys::HtmlCanvasElement) -> Option<Self> {
-        Some(Self { host: Rc::new(Host::connect(APP, canvas)?) })
+        // A parent on another origin, named in the URL: page mode, carried to it (`frame`).
+        if let Some(origin) = crate::frame::connect(APP, canvas) {
+            log::info!("hosted by a framing page at {origin}");
+        }
+        Some(Self { host: Rc::new(Host::connect(APP, canvas)?), canvas: canvas.clone() })
     }
 
     /// Report unsaved changes to the host page, hear the files it sends, and let [`HostedFiles`]
@@ -82,6 +93,12 @@ impl Bridge {
         // The crate does not repeat a state it already reported.
         let host = self.host.clone();
         services.on_dirty = Some(Box::new(move |dirty: bool| host.post_dirty(dirty)));
+        // Whether each document the host sent opened.
+        let bridge = self.clone();
+        services.on_opened = Some(Box::new(move |name: &str, opened: Result<(), &str>| match opened {
+            Ok(()) => bridge.post(name, "opened", &[]),
+            Err(e) => bridge.post(name, "failed", &[("error", e.into()), ("open", true.into())]),
+        }));
     }
 
     /// `?author=`: the host's name for the user signs comments and tracked changes.
@@ -101,16 +118,28 @@ impl Bridge {
         let _ = self.host.post_failed(error, None);
     }
 
+    /// `wordcraft:opened` or the open's `wordcraft:failed`, with the document's name.
+    fn post(&self, name: &str, kind: &str, fields: &[(&str, wasm_bindgen::JsValue)]) {
+        let mut all = vec![("name", wasm_bindgen::JsValue::from(name))];
+        all.extend(fields.iter().cloned());
+        crate::frame::post(APP, self.host.mode(), &self.canvas, kind, &all);
+    }
+
     fn post_save(&self, path: &str, bytes: &[u8], save_as: bool) -> Result<(), String> {
         let name = Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.to_string());
         self.host.post_save(&name, bytes, None, save_as)
     }
 
     /// Hear `wordcraft:open` and queue the file like a dropped one.
+    /// A file refused before it reached the app is reported as not opened.
     fn listen(&self, intake: IntakeSender) {
+        let bridge = self.clone();
         self.host.listen(move |message| {
-            if let Message::Open { name, data } = message {
-                deliver_open(&intake, &name, &data);
+            if let Message::Open { name, data } = message
+                && let Err(e) = deliver_open(&intake, &name, &data)
+            {
+                log::warn!("{e}");
+                bridge.post(&name, "failed", &[("error", e.as_str().into()), ("open", true.into())]);
             }
         });
     }
@@ -120,18 +149,17 @@ impl Bridge {
 /// is untrusted input: an oversized one is refused before it is copied into the app's memory (the
 /// data's own length, not the host's claim). The crate has cleaned the name (and cut it to 255
 /// characters); a blank one comes as `document` and becomes `Document.docx`.
-fn deliver_open(intake: &IntakeSender, name: &str, data: &FileData) {
+fn deliver_open(intake: &IntakeSender, name: &str, data: &FileData) -> Result<(), String> {
     let name = if name == "document" { DEFAULT_NAME } else { name }.to_string();
     let FileData::Bytes(array) = data else {
-        log::warn!("host file {name} came as a File; WordCraft reads bytes only; not opened");
-        return;
+        return Err(format!("host file {name} came as a File; WordCraft reads bytes only; not opened"));
     };
     if data.size() > MAX_OPEN_BYTES as f64 {
-        log::warn!("host file is {} bytes, over the {} MiB host open limit; not opened", data.size(), MAX_OPEN_BYTES >> 20);
-        return;
+        return Err(format!("host file is {} bytes, over the {} MiB host open limit; not opened", data.size(), MAX_OPEN_BYTES >> 20));
     }
     let file = DroppedFile { path: None, name, bytes: Some(Arc::from(array.to_vec())) };
     intake.dropped(vec![file]);
+    Ok(())
 }
 
 /// The files of a hosted page: reads go to the browser's files, but a save goes to the host page,
