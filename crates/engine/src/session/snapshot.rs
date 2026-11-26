@@ -178,6 +178,8 @@ impl Session {
             widened: _,
             // Go Back's places, like the caret history: not part of the document.
             edit_marks: _,
+            // The host's view-only lock belongs to the session, and is not an edit.
+            view_only: _,
             go_back_step: _,
         } = self;
         let head = if history.len() + SNAPSHOT_HEAD > MAX_UNDO { history.iter().take(SNAPSHOT_HEAD).cloned().collect() } else { Vec::new() };

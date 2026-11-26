@@ -8,6 +8,10 @@ pub struct Services {
     /// Web: told whether the document has unsaved changes after each pass, for the browser's
     /// leave-page guard (`beforeunload` runs between frames and can't ask the app).
     pub on_dirty: Option<Box<dyn Fn(bool)>>,
+    /// Web: told, for each document that arrived through the inbox (a host's open, a pick, a
+    /// drop), whether it opened: `Ok` once it is the document shown, `Err(why)` when it did not
+    /// and what was shown before stays, so a host page can say "could not open".
+    pub on_opened: Option<Box<dyn Fn(&str, Result<(), &str>)>>,
     /// Web: keep a font the user added (stored file name, original bytes) for the next visit
     /// (#582). Desktop fonts are stored by the font database itself, in the app's font folder.
     pub store_font: Option<Box<dyn Fn(&str, &[u8])>>,
