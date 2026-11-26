@@ -39,6 +39,12 @@ impl WordApp {
     /// Close, Envelopes, Labels and Finish & Merge on a document with unsaved changes first ask
     /// Save / Don't Save / Cancel, and the command runs once that is answered (`ui.saveChanges`).
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
+        // A view-only viewer has no File tab, command search or Discord (`VIEW_ONLY_HIDES`).
+        if self.session.view_only()
+            && (crate::VIEW_ONLY_HIDES.contains(&id) || id == "ui.tab" && params.get("tab").and_then(Value::as_str) == Some("File"))
+        {
+            return Err(format!("{id}: {}", wordcraft_engine::view_only::VIEW_ONLY));
+        }
         if id == "file.close"
             && let Some(result) = self.raise_closing()
         {

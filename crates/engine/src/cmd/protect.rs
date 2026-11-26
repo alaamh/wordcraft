@@ -21,10 +21,22 @@ const MODES: [&str; 5] = ["none", "readOnly", "comments", "trackedChanges", "for
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
+        CommandSpec::new("file.viewOnly", "View Only", "File › Info", view_only).params(
+            r#"{} → {"viewOnly": true}: from now on every document of this session is read only and nothing can stop it (a host that wants an editor starts a new session)"#,
+        ),
         CommandSpec::new("review.restrict", "Restrict Editing", "Review › Protect", restrict).params(
             r#"{"mode"?: "none|readOnly|comments|trackedChanges|forms" (editing restriction; use "none" with "formatting": true for formatting-only protection), "formatting"?: bool (limit formatting to unlocked styles), "lockedStyles"?: [style id or name] (the styles that can't be applied; every other style is unlocked), "password"?: string (set when enforcing; required to stop a password-protected document), "stop"?: bool (true: stop protection), "exception"?: "add" (the selection stays editable for everyone) | "remove" (exceptions touching the selection) | "removeAll"} → state"#,
         ),
     ]
+}
+
+/// `file.viewOnly`: the host's view-only lock ([`crate::view_only`]). It only turns it on.
+fn view_only(s: &mut Session, v: &Value) -> CmdResult {
+    if v.as_object().is_some_and(|o| o.iter().any(|(k, x)| k != "on" || x != &Value::Bool(true))) {
+        return Err(CmdError::Params("the view-only lock takes no parameters and can't be lifted in this session".into()));
+    }
+    s.lock_view_only();
+    Ok(json!({"viewOnly": true}))
 }
 
 /// The protection state, as `review.restrict` returns it and the Restrict Editing pane shows it.
