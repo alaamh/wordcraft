@@ -179,6 +179,7 @@ impl Session {
             widened,
             edit_marks,
             go_back_step,
+            view_only: false,
             others: Vec::new(),
             order: vec![document_id],
             untitled_count: 1,

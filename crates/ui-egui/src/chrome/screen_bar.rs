@@ -22,6 +22,8 @@ pub(crate) fn show(ui: &mut Ui, _cx: &mut BodyCx<'_>, app: &mut WordApp) {
                 let _ = app.run("ui.focusRibbon", json!({}));
             }
         }
+        // Immersive's search; a view-only viewer has none (`VIEW_ONLY_HIDES`).
+        _ if app.session.view_only() => {}
         // The slim bar holds the field alone, so it always has its room.
         _ => {
             super::search::show(app, ui, false);
