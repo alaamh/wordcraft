@@ -167,6 +167,7 @@ fn every_para_prop_round_trips() {
     let pp = ParaProps {
         style: Some("Heading1".into()),
         align: Some(Align::Justify),
+        kashida: Some(wordcraft_doc::props::Kashida::Medium),
         indent_left: Some(36.0),
         indent_right: Some(18.0),
         indent_first: Some(-18.0),

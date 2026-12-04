@@ -14,6 +14,7 @@ mod float_top;
 mod grid;
 mod header_legacy_float;
 mod joined;
+mod kashida;
 mod keep_next_section;
 mod ligature;
 pub(crate) mod linear;

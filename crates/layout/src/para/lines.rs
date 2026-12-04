@@ -1,6 +1,6 @@
 use super::bidi::{even_row, reorder_line};
 use super::grid::{Exclusion, Grid};
-use super::justify::{HYPHENATION_ZONE, hyphen_glyph, shrink_line_spaces, space_room};
+use super::justify::{HYPHENATION_ZONE, hyphen_glyph, kashida_places, shrink_line_spaces, space_room, stretch_kashidas};
 use super::model::{ClKind, Cluster, Line, LineEnd, ParaEnv};
 use super::paragraph::word_widths;
 use super::tabs::{next_tab, pl_text_at, ptab_stop, resolve_tab};
@@ -376,7 +376,7 @@ impl<'e> Breaker<'e> {
         }
         let (c1, j, hyphen) = self.settle_clusters(pl, &mut sc);
         let v = self.measure(pl, (sc.c0, c1));
-        self.align(pl, &mut sc, c1);
+        let kashidas = self.align(pl, &mut sc, c1);
         let start = pl.clusters.get(sc.c0).map(|c| c.start).unwrap_or(pl.text_len);
         let stop = if c1 > sc.c0 { pl.clusters.get(c1 - 1).map(|c| c.end).unwrap_or(pl.text_len) } else { start };
         if self.first_x0.is_none() {
@@ -402,6 +402,7 @@ impl<'e> Breaker<'e> {
             beside: sc.beside,
             vis: Vec::new(),
             rtl: self.rtl_para,
+            kashidas,
         };
         if self.bidi {
             reorder_line(pl, &mut line, self.width);
@@ -571,8 +572,9 @@ impl<'e> Breaker<'e> {
         Measure { height, baseline, text_asc, text_desc }
     }
 
-    /// Alignment / justification of the line (trailing spaces hang).
-    fn align(&mut self, pl: &mut ParaLayout, sc: &mut Scan, c1: usize) {
+    /// Alignment / justification of the line (trailing spaces hang). Returns the kashidas a line
+    /// justified with them takes.
+    fn align(&mut self, pl: &mut ParaLayout, sc: &mut Scan, c1: usize) -> Vec<(usize, f32)> {
         let rp = &self.rp;
         let c0 = sc.c0;
         let content_end = content_end(pl, sc, c1);
@@ -615,8 +617,15 @@ impl<'e> Breaker<'e> {
         if shrink {
             shrink_line_spaces(pl, &mut sc.xs, (c0, align_from), c1, content_end, slack);
         } else if justify && slack > 0.0 {
-            justify_line(pl, &mut sc.xs, (c0, c1, align_from), (content_end, slack), align == Align::Distribute);
+            // Justified with kashidas: part of the room stretches one join in each Arabic word,
+            // the rest widens the spaces; all of it when the line has no inner space to widen.
+            let places = if align == Align::Justify { kashida_places(pl, &sc.xs, (c0, align_from, c1), content_end) } else { Vec::new() };
+            let letters = if places.is_empty() { 0.0 } else { slack * rp.kashida.letter_share() };
+            let spaced = justify_line(pl, &mut sc.xs, (c0, c1, align_from), (content_end, slack - letters), align == Align::Distribute);
+            let letters = if spaced { letters } else { slack };
+            return stretch_kashidas(&mut sc.xs, c0, &places, letters);
         }
+        Vec::new()
     }
 
     /// After a line: whether the paragraph is done. Else the next line starts, below the row
@@ -679,6 +688,7 @@ impl<'e> Breaker<'e> {
             beside: false,
             vis: Vec::new(),
             rtl: self.rtl_para,
+            kashidas: Vec::new(),
         });
         self.top += h;
     }
@@ -764,8 +774,15 @@ fn content_end(pl: &ParaLayout, sc: &Scan, c1: usize) -> f32 {
 }
 
 /// Stretch the line to its right edge: its spaces widen by `slack` between them, or all its
-/// clusters by an equal share when `distribute` (or there are no spaces).
-fn justify_line(pl: &ParaLayout, xs: &mut [f32], (c0, c1, align_from): (usize, usize, usize), (content_end, slack): (f32, f32), distribute: bool) {
+/// clusters by an equal share when `distribute` (or there are no spaces). False when it had
+/// nothing to widen: no inner space and not distributed.
+fn justify_line(
+    pl: &ParaLayout,
+    xs: &mut [f32],
+    (c0, c1, align_from): (usize, usize, usize),
+    (content_end, slack): (f32, f32),
+    distribute: bool,
+) -> bool {
     // Spaces before the line's first character (after the last tab) keep their width, as in Word:
     // text indented with spaces stays where the spaces put it. Zero-width markers (a bookmark,
     // hidden text), floating objects' anchors and the break a line ends with don't count as a
@@ -793,7 +810,7 @@ fn justify_line(pl: &ParaLayout, xs: &mut [f32], (c0, c1, align_from): (usize, u
                 *v += per * k.min(cnt);
             }
         }
-        return;
+        return distribute;
     }
     let per = slack / spaces.len() as f32;
     let mut add = 0.0;
@@ -810,6 +827,7 @@ fn justify_line(pl: &ParaLayout, xs: &mut [f32], (c0, c1, align_from): (usize, u
     if let Some(v) = xs.last_mut() {
         *v += add;
     }
+    true
 }
 
 impl Scan {

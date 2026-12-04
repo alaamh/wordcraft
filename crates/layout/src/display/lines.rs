@@ -77,6 +77,7 @@ pub(super) fn lines(input: LineRender<'_, '_, '_>, out: &mut Vec<Draw>) {
         character_backgrounds(&ctx, out);
         draw_label_and_hyphen(&ctx, out);
         draw_glyph_runs(&ctx, out);
+        kashidas(&ctx, out);
         proofing_marks(&ctx, out);
         tab_leaders(&ctx, out);
         inline_objects(&ctx, out);
@@ -794,6 +795,44 @@ fn tab_leaders(ctx: &LineContext<'_, '_, '_>, out: &mut Vec<Draw>) {
             alpha: ctx.alpha,
             synth_bold: false,
             synth_italic: false,
+            text: String::new(),
+            link: None,
+            ranges: Vec::new(),
+            text_bg: None,
+            x_scale: 1.0,
+        });
+    }
+}
+
+/// The most kashida glyphs drawn in one join, so a hostile line width can't make it loop for long.
+const MAX_KASHIDA_GLYPHS: usize = 2000;
+
+/// Draw the kashidas of a line justified with them: tatweel glyphs of the joined letter's font,
+/// filling the room each join took, along the baseline. The room is on the side of the widened
+/// letter's box toward the letter before it (its right side, as the text runs right to left); the
+/// last glyph may reach into that letter's own joining stroke, never past the letter after.
+/// They stand for no text: copying or searching the line finds its letters only.
+fn kashidas(ctx: &LineContext<'_, '_, '_>, out: &mut Vec<Draw>) {
+    for &(k, width) in &ctx.line.kashidas {
+        let joined = k.checked_sub(1).and_then(|j| ctx.pl.clusters.get(j));
+        let (Some(cluster), Some(right)) = (joined, ctx.line.cl_right(k)) else { continue };
+        let Some(style) = ctx.pl.styles.get(cluster.style as usize) else { continue };
+        let gid = style.face.glyph_for(crate::para::TATWEEL);
+        let advance = style.face.advance(gid) as f32 * style.size / (style.face.upem as f32).max(1.0);
+        if gid == 0 || !(advance > 0.0 && width.is_finite() && width > 0.0) {
+            continue;
+        }
+        let left = ctx.x + right - width;
+        let n = ((width / advance).ceil() as usize).clamp(1, MAX_KASHIDA_GLYPHS);
+        let glyphs = (0..n).map(|i| (gid, left + i as f32 * advance, ctx.base - style.shift)).collect();
+        out.push(Draw::Glyphs {
+            face: style.face,
+            size: style.size,
+            glyphs,
+            color: ctx.ink(&style.rc.color, None),
+            alpha: ctx.alpha,
+            synth_bold: style.synth_bold,
+            synth_italic: style.synth_italic,
             text: String::new(),
             link: None,
             ranges: Vec::new(),

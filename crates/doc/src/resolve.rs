@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::props::{
-    Align, Border, Borders, CharProps, Highlight, LineSpacing, NumRef, ParaProps, Rgb, TabAlign, TabStop, TextColor, Underline, VertAlign,
+    Align, Border, Borders, CharProps, Highlight, Kashida, LineSpacing, NumRef, ParaProps, Rgb, TabAlign, TabStop, TextColor, Underline, VertAlign,
 };
 use crate::styles::{StyleKind, StyleSheet};
 
@@ -170,6 +170,9 @@ fn default_adjust_right_indent() -> bool {
 pub struct ResolvedPara {
     pub style: String,
     pub align: Align,
+    /// The kashida length of a justified paragraph ([`Kashida`]).
+    #[serde(default)]
+    pub kashida: Kashida,
     pub indent_left: f32,
     pub indent_right: f32,
     pub indent_first: f32,
@@ -265,6 +268,7 @@ impl ResolvedPara {
         ResolvedPara {
             style: style.to_string(),
             align: p.align.unwrap_or_default(),
+            kashida: p.kashida.unwrap_or_default(),
             indent_left: clampi(p.indent_left),
             indent_right: clampi(p.indent_right),
             indent_first: clampi(p.indent_first),

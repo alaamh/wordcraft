@@ -171,3 +171,16 @@ fn rtl_tables_and_sections_round_trip() {
     assert_eq!(again, vec![true, false]);
     assert!(r.last_section.rtl && r.last_section.columns.count == 2);
 }
+
+/// A justified Arabic paragraph keeps its kashida length (`w:jc` `lowKashida`, `mediumKashida`,
+/// `highKashida`, ECMA-376 §17.18.44) through a read and a save, instead of turning into `both`.
+#[test]
+fn kashida_justification_survives_a_save() {
+    for jc in ["lowKashida", "mediumKashida", "highKashida", "both"] {
+        let body = format!(r#"<w:p><w:pPr><w:bidi/><w:jc w:val="{jc}"/></w:pPr><w:r><w:rPr><w:rtl/></w:rPr><w:t>نص عربي</w:t></w:r></w:p>"#);
+        let read = wordcraft_docx::read(&docx(&body)).unwrap();
+        assert_eq!(paras(&read)[0].props.align, Some(Align::Justify), "{jc} is justified");
+        let xml = document_xml(&wordcraft_docx::write(&read).unwrap());
+        assert!(xml.contains(&format!(r#"<w:jc w:val="{jc}"/>"#)), "{jc} is written back: {xml}");
+    }
+}

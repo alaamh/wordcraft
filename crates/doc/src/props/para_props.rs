@@ -26,6 +26,38 @@ impl Align {
     }
 }
 
+/// How far a justified paragraph stretches its Arabic letters with kashidas (tatweel) instead of
+/// only widening its word spaces (`ST_Jc` `lowKashida`, `mediumKashida`, `highKashida`, ECMA-376
+/// §17.18.44). It matters only with [`Align::Justify`]; the same names as craft-wordmodel's, so the
+/// DOCX bridge carries it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum Kashida {
+    /// No kashidas: justified lines widen their word spaces (`both`, `justify`).
+    #[default]
+    None,
+    /// `lowKashida`.
+    Short,
+    /// `mediumKashida`.
+    Medium,
+    /// `highKashida`.
+    Long,
+}
+
+impl Kashida {
+    /// The share of a justified line's room that goes to kashidas (the rest widens the spaces),
+    /// when the line has a place for one. Our own choice, not measured in Word: each step
+    /// stretches the letters more and the spaces less.
+    pub fn letter_share(self) -> f32 {
+        match self {
+            Kashida::None => 0.0,
+            Kashida::Short => 0.5,
+            Kashida::Medium => 0.75,
+            Kashida::Long => 1.0,
+        }
+    }
+}
+
 /// Paragraph-level text flow (`w:pPr/w:textDirection`, ECMA-376 §17.3.1.41).
 ///
 /// Kept separate from [`super::TextDirection`], whose three values model the table-cell direction
@@ -383,6 +415,10 @@ pub struct ParaProps {
     pub style: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub align: Option<Align>,
+    /// Kashida length for a justified paragraph. `None` inherits; `Some(Kashida::None)` is
+    /// ordinary justification (`both` / `justify`) and cancels an inherited length.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kashida: Option<Kashida>,
     /// Left indent, points.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub indent_left: Option<f32>,
@@ -521,7 +557,7 @@ impl ParaProps {
     }
 
     fn overlay_layout(&mut self, patch: &ParaProps) {
-        overlay_fields!(self, patch; style, align, indent_left, indent_right, indent_first, indent_left_chars, indent_right_chars, indent_first_chars,
+        overlay_fields!(self, patch; style, align, kashida, indent_left, indent_right, indent_first, indent_left_chars, indent_right_chars, indent_first_chars,
             space_before, space_after, space_before_auto, space_after_auto, line_spacing, contextual_spacing, mirror_indents, adjust_right_indent, tabs, shading, borders);
     }
 
