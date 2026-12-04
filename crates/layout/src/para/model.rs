@@ -196,6 +196,9 @@ pub struct Line {
     pub vis: Vec<VisCl>,
     /// The paragraph reads right to left (its start edge is on the right).
     pub rtl: bool,
+    /// Kashidas of a line justified with them: each cluster widened for one and the width added,
+    /// on the side of its box toward the letter before it (see `justify::stretch_kashidas`).
+    pub kashidas: Vec<(usize, f32)>,
 }
 
 /// Where a cluster of a bidirectional line is drawn.

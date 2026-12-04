@@ -1,4 +1,4 @@
-use super::model::ClKind;
+use super::model::{ClKind, Cluster};
 use super::proof::{ProofRun, lang_at};
 use super::{ParaLayout, SOFT_HYPHEN};
 
@@ -138,4 +138,102 @@ pub(super) fn hyphenation_points(
         .collect();
     out.dedup();
     out
+}
+
+/// The kashida (tatweel, U+0640) that stretches an Arabic letter's join.
+pub(crate) const TATWEEL: char = '\u{0640}';
+
+/// How an Arabic letter joins its neighbours (Unicode `Joining_Type`, ArabicShaping.txt): whether
+/// it joins the letter after it, and whether it joins the one before. Letters outside the table
+/// (and every non-Arabic character) join neither, so no kashida is put beside them.
+fn joins(c: char) -> (bool, bool) {
+    const DUAL: (bool, bool) = (true, true);
+    const RIGHT: (bool, bool) = (false, true);
+    match u32::from(c) {
+        0x0620 | 0x0626 | 0x0628 | 0x062A..=0x062E | 0x0633..=0x063F | 0x0641..=0x0647 | 0x0649 | 0x064A => DUAL,
+        0x0622..=0x0625 | 0x0627 | 0x0629 | 0x062F..=0x0632 | 0x0648 => RIGHT,
+        0x066E | 0x066F | 0x0678..=0x0687 | 0x069A..=0x06BF | 0x06C1 | 0x06C2 | 0x06CC | 0x06CE | 0x06D0 | 0x06D1 | 0x06FA..=0x06FC | 0x06FF => DUAL,
+        0x0671..=0x0673
+        | 0x0675..=0x0677
+        | 0x0688..=0x0699
+        | 0x06C0
+        | 0x06C3..=0x06CB
+        | 0x06CD
+        | 0x06CF
+        | 0x06D2
+        | 0x06D3
+        | 0x06D5
+        | 0x06EE
+        | 0x06EF => RIGHT,
+        _ => (false, false),
+    }
+}
+
+/// Clusters after which a justified line may stretch a join with a kashida (in order): one in
+/// each right-to-left Arabic word, at its last join (the letter before it joins the letter after
+/// it, both drawn by glyphs of their own, so not the two halves of a ligature such as لا), where
+/// the letter's font has a kashida to draw. `text` is the paragraph's text.
+pub(super) fn kashida_points(pl: &ParaLayout, text: &str) -> Vec<u32> {
+    let first = |c: &Cluster| text.get(c.start..c.end).and_then(|t| t.chars().next());
+    let drawn = |c: &Cluster| c.kind == ClKind::Text && c.g1 > c.g0 && pl.bidi_levels.get(c.start).is_some_and(|l| l % 2 == 1);
+    let mut out = Vec::new();
+    let mut last_in_word: Option<u32> = None;
+    for (k, pair) in pl.clusters.windows(2).enumerate() {
+        let [a, b] = pair else { continue };
+        if a.kind != ClKind::Text {
+            out.extend(last_in_word.take());
+            continue;
+        }
+        let joined = drawn(a)
+            && drawn(b)
+            && a.end == b.start
+            && first(a).is_some_and(|c| joins(c).0)
+            && first(b).is_some_and(|c| joins(c).1)
+            && pl.styles.get(a.style as usize).is_some_and(|st| st.face.covers(TATWEEL));
+        if joined {
+            last_in_word = Some(k as u32);
+        }
+        if b.kind != ClKind::Text || a.break_after {
+            out.extend(last_in_word.take());
+        }
+    }
+    out.extend(last_in_word);
+    out.dedup();
+    out
+}
+
+/// The kashida places of a justified line: points ([`kashida_points`]) from `from` (after the
+/// line's last tab) whose letter after the join is on the line, before its hanging spaces.
+pub(super) fn kashida_places(pl: &ParaLayout, xs: &[f32], (c0, from, c1): (usize, usize, usize), content_end: f32) -> Vec<usize> {
+    let lo = pl.kashida_after.partition_point(|&k| (k as usize) < from);
+    pl.kashida_after
+        .get(lo..)
+        .unwrap_or_default()
+        .iter()
+        .map(|&k| k as usize)
+        .take_while(|&k| k + 1 < c1)
+        .filter(|&k| xs.get(k + 1 - c0).is_some_and(|x| *x < content_end - 0.01))
+        .collect()
+}
+
+/// Share `room` out between the kashida `places` of a line whose clusters from `c0` sit at
+/// `xs` (logical order, from the paragraph's start edge): each widens the letter after its join,
+/// which in right-to-left text puts the room on that letter's far side, against the joined letter
+/// before it. Returns each widened cluster with the width added, for the kashidas drawn there.
+pub(crate) fn stretch_kashidas(xs: &mut [f32], c0: usize, places: &[usize], room: f32) -> Vec<(usize, f32)> {
+    if places.is_empty() || !room.is_finite() || room <= 0.0 {
+        return Vec::new();
+    }
+    let per = room / places.len() as f32;
+    let mut add = 0.0;
+    let mut next = places.iter().peekable();
+    for (i, v) in xs.iter_mut().enumerate() {
+        // xs[i] is where cluster c0 + i starts: it moves by every place whose widened letter
+        // (the one after the join) is before it.
+        while next.next_if(|&&k| k + 2 <= c0 + i).is_some() {
+            add += per;
+        }
+        *v += add;
+    }
+    places.iter().map(|&k| (k + 1, per)).collect()
 }

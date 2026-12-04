@@ -399,3 +399,18 @@ fn arabic_table_header_row_and_modified_styles_carry_complex_script_bold_and_ita
     let normal = s.doc.styles.get("Normal").unwrap();
     assert_eq!(normal.chr.italic_cs, None, "style keeps inheriting document default's distinct complex-script override");
 }
+
+/// `para.align` takes the three kashida lengths (#1891): the paragraph is justified with them,
+/// and a DOCX save writes the length back.
+#[test]
+fn kashida_alignment_is_set_by_command_and_saved() {
+    use wordcraft_doc::props::Kashida;
+    let mut s = session("نص عربي للتجربة", true);
+    for (value, kashida) in [("lowKashida", Kashida::Short), ("mediumKashida", Kashida::Medium), ("highKashida", Kashida::Long)] {
+        run(&mut s, "para.align", json!({"value": value}));
+        assert_eq!((props(&s, 0).align, props(&s, 0).kashida), (Some(Align::Justify), Some(kashida)), "{value}");
+    }
+    let bytes = wordcraft_docx::write(&s.doc).unwrap();
+    let back = wordcraft_docx::read(&bytes).unwrap();
+    assert_eq!(back.para(StoryRef::Body, &wordcraft_doc::Path::top(0)).unwrap().props.kashida, Some(Kashida::Long));
+}

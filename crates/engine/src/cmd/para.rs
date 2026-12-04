@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use wordcraft_doc::collate::{SortKey, sort_key};
 use wordcraft_doc::numbering::ListKind;
-use wordcraft_doc::props::{Align, Border, BorderStyle, Borders, LineSpacing, NumRef, ParaProps, Rgb, TabAlign, TabLeader, TabStop};
+use wordcraft_doc::props::{Align, Border, BorderStyle, Borders, Kashida, LineSpacing, NumRef, ParaProps, Rgb, TabAlign, TabLeader, TabStop};
 use wordcraft_doc::styles::{Style, StyleKind};
 use wordcraft_doc::{Block, CharProps, Pos};
 
@@ -49,12 +49,24 @@ pub fn specs() -> Vec<CommandSpec> {
                 // Logical edges, whatever the paragraph's direction.
                 "start" => return fmt(s, &|p| p.align = Some(Align::Left)),
                 "end" => return fmt(s, &|p| p.align = Some(Align::Right)),
+                // Justified with kashidas (Arabic), each length its own value as in the file.
+                k @ ("lowKashida" | "mediumKashida" | "highKashida") => {
+                    let kashida = match k {
+                        "lowKashida" => Kashida::Short,
+                        "mediumKashida" => Kashida::Medium,
+                        _ => Kashida::Long,
+                    };
+                    return fmt(s, &|p| {
+                        p.align = Some(Align::Justify);
+                        p.kashida = Some(kashida);
+                    });
+                }
                 x => return Err(CmdError::Params(format!("unknown alignment `{x}`"))),
             };
             // An explicit value sets it (no toggling back to the start edge like the buttons).
             set_align(s, a)
         })
-        .params(r#"{"value": "left|center|right|justify|distribute (as seen on the page) | start|end (reading direction)"}"#),
+        .params(r#"{"value": "left|center|right|justify|distribute (as seen on the page) | start|end (reading direction) | lowKashida|mediumKashida|highKashida (justified, Arabic letters stretched)"}"#),
         CommandSpec::new("para.rtl", "Right-to-Left Text Direction", "Home › Paragraph", |s, v| direction(s, v, true))
             .params(r#"{"value"?: bool (false = left to right)}"#),
         CommandSpec::new("para.ltr", "Left-to-Right Text Direction", "Home › Paragraph", |s, v| direction(s, v, false))

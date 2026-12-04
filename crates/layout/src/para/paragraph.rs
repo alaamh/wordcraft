@@ -704,6 +704,7 @@ pub fn layout_para(p: &Paragraph, env: &ParaEnv) -> ParaLayout {
         issues: env.proofing.map(|o| proof_issues(p, &runs, &o, env.typing_word, is_list_item(doc, p))).unwrap_or_default(),
         drop_cap,
         hyph_after: Vec::new(),
+        kashida_after: Vec::new(),
         bidi_levels: b.levels,
         drop_cap_w,
         maths,
@@ -727,6 +728,9 @@ pub fn layout_para(p: &Paragraph, env: &ParaEnv) -> ParaLayout {
     let gone = mark_left_out && (p.text.is_empty() || left.first() == Some(&(0..p.text.len())));
     pl.left_out = left;
     keep_graphemes_whole(&mut pl);
+    if pl.rp.align == super::Align::Justify && pl.rp.kashida != wordcraft_doc::props::Kashida::None {
+        pl.kashida_after = super::justify::kashida_points(&pl, &p.text);
+    }
     break_lines(&mut pl, env, mark_style, env.label.as_ref().map(|(_, l)| l));
     if gone {
         collapse(&mut pl);

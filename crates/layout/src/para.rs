@@ -21,6 +21,9 @@ mod builder;
 mod chars;
 mod grid;
 mod justify;
+pub(crate) use justify::TATWEEL;
+#[cfg(test)]
+pub(crate) use justify::stretch_kashidas;
 mod lines;
 mod model;
 mod paragraph;
@@ -74,6 +77,9 @@ pub struct ParaLayout {
     pub drop_cap: Option<(usize, u8, f32)>,
     /// Clusters after which the line may break with a hyphen (soft hyphens, auto hyphenation), sorted.
     pub hyph_after: Vec<u32>,
+    /// Clusters after which a justified line may put a kashida (`justify::kashida_points`), in
+    /// order: empty unless the paragraph is justified with kashidas (`ResolvedPara::kashida`).
+    pub kashida_after: Vec<u32>,
     /// Bidi embedding level of each byte of the paragraph text (UAX #9, before the per-line
     /// rule L1). Empty when the paragraph is plain left-to-right text.
     pub bidi_levels: Vec<u8>,
