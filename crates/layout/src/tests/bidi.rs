@@ -174,6 +174,8 @@ fn drawn(s: &str, rtl: bool) -> String {
         (')', 1) => '(',
         ('[', 1) => ']',
         (']', 1) => '[',
+        ('«', 1) => '»',
+        ('»', 1) => '«',
         _ => c,
     };
     visual_order(&levels).into_iter().map(|i| mirror(chars[i])).collect()
@@ -230,6 +232,35 @@ fn brackets_around_arabic_and_latin_follow_the_paired_bracket_rule() {
         assert_eq!(bidi_levels(s, true), unicode_levels(s, true), "{s:?}");
     }
     assert_eq!(drawn("الربع (الأول)", true), format!("({}) {}", rev("الأول"), rev("الربع")));
+    let (ila, rub) = (rev("إلى"), rev("الربع"));
+    // A lone bracket inside the Latin text, not only at its edge, is N0's too (RV1288-1), and so is
+    // the space between it and the Latin word before or after it.
+    for (s, want) in [
+        ("الربع Q1 (Q2 إلى Q3)", format!("(Q3 {ila} Q2) Q1 {rub}")),
+        ("الربع (Q1 إلى Q2) Q3", format!("Q3 (Q2 {ila} Q1) {rub}")),
+        ("الربع (Q1 إلى Q3 Q4) Q5", format!("Q5 (Q3 Q4 {ila} Q1) {rub}")),
+        ("نظام ERP (SAP أو Oracle)", format!("(Oracle {} SAP) ERP {}", rev("أو"), rev("نظام"))),
+        // Behind a quotation mark (RV1288-2): the quote and the bracket are both UAX #9's.
+        ("الربع \"(Q1 إلى Q3)\"", format!("\"(Q3 {ila} Q1)\" {rub}")),
+        // Guillemets are mirrored but are no BD16 pair: a lone one is left to UAX #9 as well.
+        ("الربع «Q1 إلى Q3»", format!("«Q3 {ila} Q1» {rub}")),
+        ("الربع \"Q1 إلى Q3\"", format!("\"Q3 {ila} Q1\" {rub}")),
+    ] {
+        assert_eq!(drawn(s, true), want, "{s:?}");
+        assert_eq!(bidi_levels(s, true), unicode_levels(s, true), "{s:?}");
+    }
+    // Quotes the Latin text holds stay its own: one left-to-right run.
+    for w in ["\"Windows 11\"", "«OSS Policy»", "(\"TEU\")"] {
+        let s = format!("الكلمة {w} هنا");
+        let lv = bidi_levels(&s, true);
+        let (a, b) = (at(&s, 7), at(&s, 7 + w.chars().count()));
+        assert!(lv[a..b].iter().all(|&l| l == 2), "{s:?}: {:?}", &lv[a..b]);
+    }
+    // An unmatched bracket after a Latin letter (RV1288-3) is left to UAX #9, as the pin before
+    // #2150 (6e150f7b) and Word draw it: "a)" in a right-to-left paragraph shows as "(a".
+    let s = "البند a) النص";
+    assert_eq!(bidi_levels(s, true)[at(s, 7)] % 2, 1);
+    assert_eq!(drawn(s, true), format!("{} (a {}", rev("النص"), rev("البند")));
 }
 
 /// UAX #9 levels with no adjustment.

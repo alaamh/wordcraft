@@ -88,7 +88,6 @@ fn keep_latin_text_together(text: &str, base: u8, levels: &mut [u8]) {
         let start = seg.get(word_start..first).and_then(|s| s.iter().position(|&(_, c, _)| !sentence_end(c))).map_or(first, |k| word_start + k);
         let word_end = seg.get(last..).and_then(|s| s.iter().position(|(_, _, c)| *c == WS)).map_or(seg.len(), |k| last + k);
         let end = seg.get(..word_end).and_then(|s| s.iter().rposition(|&(_, c, _)| !sentence_end(c))).map_or(0, |k| k + 1).max(last + 1);
-        let (start, end, outer) = without_lone_brackets(seg, start, first, last, end);
         let Some(span) = seg.get(start..end) else { continue };
         let mut letter_levels = span.iter().filter(|(_, _, c)| *c == L).filter_map(|&(i, _, _)| levels.get(i).copied());
         let Some(lv) = letter_levels.next() else { continue };
@@ -102,7 +101,11 @@ fn keep_latin_text_together(text: &str, base: u8, levels: &mut [u8]) {
         };
         // Combining marks the span starts with belong to the right-to-left letter just before the
         // segment (rule W1): they keep its level, so that letter is shaped with them.
-        span.iter().skip_while(|(_, _, c)| *c == NSM).for_each(|ch| set(ch, lv));
+        // A bracket or quote whose partner lies outside the span, and the neutrals touching it,
+        // keep their UAX #9 levels (rule N0 for a bracket): see `lone_pairs`.
+        let lone = lone_pairs(span);
+        let kept = |k: usize| lone.as_ref().is_none_or(|m| !m.get(k).copied().unwrap_or(false));
+        span.iter().enumerate().skip_while(|(_, (_, _, c))| *c == NSM).filter(|&(k, _)| kept(k)).for_each(|(_, ch)| set(ch, lv));
         // Inside an explicit embedding the paragraph's level isn't the neutrals' one: leave them.
         if lv > base.saturating_add(1) || seg.first().is_some_and(|&(i, _, _)| embedded.get(i).copied().unwrap_or(false)) {
             continue;
@@ -110,55 +113,93 @@ fn keep_latin_text_together(text: &str, base: u8, levels: &mut [u8]) {
         // A combining mark at the edge belongs to the right-to-left letter before it (rule W1):
         // it keeps that letter's level, so the word is shaped as one run.
         let neutral = |ch: &&(usize, char, unicode_bidi::BidiClass)| matches!(ch.2, WS | ON | CS | ES | ET | BN);
-        // A bracket left out of the span keeps the level rule N0 gave it.
-        let before = seg.get(..start).unwrap_or_default().iter().rev().take_while(neutral).skip(outer.0);
-        let after = seg.get(end..).unwrap_or_default().iter().take_while(neutral).skip(outer.1);
+        let before = seg.get(..start).unwrap_or_default().iter().rev().take_while(neutral);
+        let after = seg.get(end..).unwrap_or_default().iter().take_while(neutral);
         before.chain(after).for_each(|ch| set(ch, base));
     }
 }
 
-/// The Latin text `start..end` of `seg` (its first letter at `first`, its last letter or digit at
-/// `last`) without the brackets at its edges whose partner lies outside it, and how many were left
-/// out at each end. In "الربع (Q1 إلى Q3)" the pair holds Arabic text between two Latin runs: each
-/// bracket is the right-to-left caption's, as UAX #9 rule N0 resolves it and as Word draws it,
-/// not its Latin word's (PINS-1206-2). A pair inside the Latin text, as in "(TEU)", stays in it.
-fn without_lone_brackets(
-    seg: &[(usize, char, unicode_bidi::BidiClass)],
-    start: usize,
-    first: usize,
-    last: usize,
-    end: usize,
-) -> (usize, usize, (usize, usize)) {
+/// How a character pairs inside a Latin span: a key its partner shares, and whether it opens,
+/// closes, or does either (a straight quote).
+#[derive(Clone, Copy, PartialEq)]
+enum Side {
+    Open,
+    Close,
+    Either,
+}
+
+/// The pairing of `c`: a BD16 bracket (class ON with a Bidi_Paired_Bracket), a guillemet or a
+/// quotation mark. Guillemets and quotes are no BD16 pair, yet a lone one inside a Latin span would
+/// face the wrong way just as a bracket does (RV1288-2).
+fn pairing(c: char, class: unicode_bidi::BidiClass) -> Option<(char, Side)> {
     use unicode_bidi::{BidiDataSource, HardcodedBidiData};
-    let Some(span) = seg.get(start..end) else { return (start, end, (0, 0)) };
-    // Pair the brackets inside the span (UAX #9 BD16, without its stack limit: a span is a few words).
-    let mut paired = vec![false; span.len()];
+    if class != unicode_bidi::BidiClass::ON {
+        return None;
+    }
+    if let Some(b) = HardcodedBidiData.bidi_matched_opening_bracket(c) {
+        return Some((b.opening, if b.is_open { Side::Open } else { Side::Close }));
+    }
+    match c {
+        '«' | '»' => Some(('«', if c == '«' { Side::Open } else { Side::Close })),
+        '‹' | '›' => Some(('‹', if c == '‹' { Side::Open } else { Side::Close })),
+        '\u{201C}' | '\u{201D}' => Some(('\u{201C}', if c == '\u{201C}' { Side::Open } else { Side::Close })),
+        '"' => Some(('"', Side::Either)),
+        _ => None,
+    }
+}
+
+/// Which characters of a Latin span keep their UAX #9 levels instead of the Latin text's: each
+/// bracket, guillemet or quotation mark whose partner lies outside the span, and the neutrals
+/// between it and the Latin text beside it. `None` when the span holds no such mark (the common
+/// case, with no allocation). In "الربع (Q1 إلى Q3)", "نظام ERP (SAP أو Oracle)" or
+/// "الربع «Q1 إلى Q3»" the pair holds Arabic text between two Latin runs: each mark is the
+/// right-to-left text's, as UAX #9 resolves it (rule N0 for a bracket) and as Word draws it, not
+/// its Latin word's (PINS-1206-2). A pair inside the span, as in "(TEU)", stays the Latin text's
+/// (#2150). An unmatched bracket, as in "a)", is left to UAX #9 too, as Word draws it.
+fn lone_pairs(span: &[(usize, char, unicode_bidi::BidiClass)]) -> Option<Vec<bool>> {
+    use unicode_bidi::BidiClass::{BN, CS, ES, ET, ON, WS};
+    if !span.iter().any(|&(_, c, class)| pairing(c, class).is_some()) {
+        return None;
+    }
+    // Pair the marks inside the span (UAX #9 BD16, without its stack limit: a span is a few words).
+    let mut lone: Vec<bool> = span.iter().map(|&(_, c, class)| pairing(c, class).is_some()).collect();
     let mut open: Vec<(usize, char)> = Vec::new();
     for (k, &(_, c, class)) in span.iter().enumerate() {
-        if class != unicode_bidi::BidiClass::ON {
-            continue;
-        }
-        let Some(b) = HardcodedBidiData.bidi_matched_opening_bracket(c) else { continue };
-        if b.is_open {
-            open.push((k, b.opening));
-        } else if let Some(at) = open.iter().rposition(|&(_, o)| o == b.opening) {
-            if let Some(&(o, _)) = open.get(at) {
-                for i in [o, k] {
-                    if let Some(p) = paired.get_mut(i) {
-                        *p = true;
+        let Some((key, side)) = pairing(c, class) else { continue };
+        let partner = open.iter().rposition(|&(_, o)| o == key);
+        match (side, partner) {
+            (Side::Close | Side::Either, Some(at)) => {
+                if let Some(&(o, _)) = open.get(at) {
+                    for i in [o, k] {
+                        if let Some(l) = lone.get_mut(i) {
+                            *l = false;
+                        }
                     }
                 }
+                open.truncate(at);
             }
-            open.truncate(at);
+            (Side::Open | Side::Either, _) => open.push((k, key)),
+            (Side::Close, None) => {}
         }
     }
-    let lone = |k: usize| {
-        span.get(k).is_some_and(|&(_, c, class)| class == unicode_bidi::BidiClass::ON && HardcodedBidiData.bidi_matched_opening_bracket(c).is_some())
-            && !paired.get(k).copied().unwrap_or(true)
-    };
-    let lead = (0..first.saturating_sub(start)).take_while(|&k| lone(k)).count();
-    let trail = (last + 1 - start..span.len()).rev().take_while(|&k| lone(k)).count();
-    (start + lead, end - trail, (lead, trail))
+    // The neutrals between a lone mark and the Latin text beside it go with the mark.
+    // A mark of a pair inside the span stops it: "((Q1)" keeps its inner pair.
+    let neutral = |k: usize| span.get(k).is_some_and(|&(_, c, class)| matches!(class, WS | ON | CS | ES | ET | BN) && pairing(c, class).is_none());
+    let marks: Vec<usize> = lone.iter().enumerate().filter(|&(_, &l)| l).map(|(k, _)| k).collect();
+    for k in marks {
+        let mut j = k;
+        while j > 0 && neutral(j - 1) {
+            j -= 1;
+        }
+        let mut e = k + 1;
+        while neutral(e) {
+            e += 1;
+        }
+        if let Some(r) = lone.get_mut(j..e) {
+            r.fill(true);
+        }
+    }
+    Some(lone)
 }
 
 /// Rule L2 of UAX #9: the visual order (left to right) of items with these levels: from the
