@@ -163,6 +163,75 @@ fn latin_text_keeps_its_digits_spaces_and_punctuation_in_order() {
     }
 }
 
+/// The text as drawn, left to right: the chars in visual order (rule L2), brackets at an odd
+/// level mirrored (rule L4).
+fn drawn(s: &str, rtl: bool) -> String {
+    let lv = bidi_levels(s, rtl);
+    let chars: Vec<(char, u8)> = s.char_indices().map(|(i, c)| (c, lv.get(i).copied().unwrap_or(u8::from(rtl)))).collect();
+    let levels: Vec<u8> = chars.iter().map(|c| c.1).collect();
+    let mirror = |(c, l): (char, u8)| match (c, l % 2) {
+        ('(', 1) => ')',
+        (')', 1) => '(',
+        ('[', 1) => ']',
+        (']', 1) => '[',
+        _ => c,
+    };
+    visual_order(&levels).into_iter().map(|i| mirror(chars[i])).collect()
+}
+
+/// Right-to-left text reversed into the order it is drawn in, left to right.
+fn rev(s: &str) -> String {
+    s.chars().rev().collect()
+}
+
+/// A bracket at the edge of Latin text whose partner lies beyond Arabic text is not the Latin
+/// text's: the caption "الربع (Q1 إلى Q3)" is drawn "(Q3 إلى Q1)" left of "الربع", as in Word,
+/// not "Q3) إلى (Q1" with each bracket stuck to its Latin word (PINS-1206-2). UAX #9 rule N0
+/// decides those brackets; a pair inside the Latin text stays the Latin text's (#2150).
+#[test]
+fn brackets_around_arabic_and_latin_follow_the_paired_bracket_rule() {
+    crate::test_fonts();
+    let s = "الربع (Q1 إلى Q3)";
+    let lv = bidi_levels(s, true);
+    assert_eq!((lv[at(s, 6)] % 2, lv[at(s, 16)] % 2), (1, 1), "both brackets are right to left: {lv:?}");
+    assert_eq!(drawn(s, true), format!("(Q3 {} Q1) {}", rev("إلى"), rev("الربع")));
+    assert_eq!(lv, unicode_levels(s, true), "UAX #9 alone draws this caption as Word does");
+    // On the page: ")" leftmost, then Q3, the Arabic word between, Q1, "(" and the first word.
+    let d = doc_of(&[(s, true)]);
+    let l = lay(&d);
+    let x = |n: usize| cluster_x(&l, 0, at(s, n));
+    assert!(x(16) < x(14) && x(14) < x(10) && x(10) < x(7) && x(7) < x(6) && x(6) < x(0), "{:?}", [16, 14, 10, 7, 6, 0].map(x));
+    // The whole figure caption of the conformance case gen-doc-ar, page 2.
+    let full = "الشكل 1: توزيع الحاويات حسب الربع (Q1 إلى Q3)";
+    assert!(drawn(full, true).starts_with(&format!("(Q3 {} Q1) {}", rev("إلى"), rev("الربع"))), "{}", drawn(full, true));
+    // In a left-to-right paragraph the brackets are left to right and hold the whole caption.
+    let s2 = "Caption: الربع (Q1 إلى Q3)";
+    assert_eq!(bidi_levels(s2, false), unicode_levels(s2, false));
+    // Square brackets the same way.
+    let s3 = "الربع [Q1 إلى Q3]";
+    assert_eq!(drawn(s3, true), format!("[Q3 {} Q1] {}", rev("إلى"), rev("الربع")));
+    // A pair the Latin text holds is still the Latin text's: one left-to-right run.
+    for w in ["(TEU)", "(OSS Policy)", "(AED)", "(2-naphthol)", "(Q1 to Q3)"] {
+        let s = format!("الحاوية {w} في الميناء");
+        let lv = bidi_levels(&s, true);
+        let (a, b) = (at(&s, 8), at(&s, 8 + w.chars().count()));
+        assert!(lv[a..b].iter().all(|&l| l == 2), "{s:?}: {:?}", &lv[a..b]);
+        assert_eq!(drawn(&s, true), format!("{} {w} {}", rev("في الميناء"), rev("الحاوية")), "{s:?}");
+    }
+    // Nested: the inner pair is the Latin text's, the outer pair (around the Arabic) is N0's.
+    let s = "الربع ((Q1) إلى Q3)";
+    let lv = bidi_levels(s, true);
+    assert_eq!(lv[at(s, 6)] % 2, 1, "outer opening bracket: {lv:?}");
+    assert_eq!(lv[at(s, 18)] % 2, 1, "outer closing bracket: {lv:?}");
+    assert_eq!(&lv[at(s, 7)..at(s, 11)], &[2, 2, 2, 2], "the inner pair and Q1: {lv:?}");
+    assert_eq!(drawn(s, true), format!("(Q3 {} (Q1)) {}", rev("إلى"), rev("الربع")));
+    // A pair around Arabic only is left to UAX #9.
+    for s in ["الربع (الأول) Q1", "(الربع) و (الأول)"] {
+        assert_eq!(bidi_levels(s, true), unicode_levels(s, true), "{s:?}");
+    }
+    assert_eq!(drawn("الربع (الأول)", true), format!("({}) {}", rev("الأول"), rev("الربع")));
+}
+
 /// UAX #9 levels with no adjustment.
 fn unicode_levels(text: &str, rtl: bool) -> Vec<u8> {
     let level = if rtl { unicode_bidi::Level::rtl() } else { unicode_bidi::Level::ltr() };

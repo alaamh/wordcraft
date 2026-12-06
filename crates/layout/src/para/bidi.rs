@@ -88,6 +88,7 @@ fn keep_latin_text_together(text: &str, base: u8, levels: &mut [u8]) {
         let start = seg.get(word_start..first).and_then(|s| s.iter().position(|&(_, c, _)| !sentence_end(c))).map_or(first, |k| word_start + k);
         let word_end = seg.get(last..).and_then(|s| s.iter().position(|(_, _, c)| *c == WS)).map_or(seg.len(), |k| last + k);
         let end = seg.get(..word_end).and_then(|s| s.iter().rposition(|&(_, c, _)| !sentence_end(c))).map_or(0, |k| k + 1).max(last + 1);
+        let (start, end, outer) = without_lone_brackets(seg, start, first, last, end);
         let Some(span) = seg.get(start..end) else { continue };
         let mut letter_levels = span.iter().filter(|(_, _, c)| *c == L).filter_map(|&(i, _, _)| levels.get(i).copied());
         let Some(lv) = letter_levels.next() else { continue };
@@ -109,10 +110,55 @@ fn keep_latin_text_together(text: &str, base: u8, levels: &mut [u8]) {
         // A combining mark at the edge belongs to the right-to-left letter before it (rule W1):
         // it keeps that letter's level, so the word is shaped as one run.
         let neutral = |ch: &&(usize, char, unicode_bidi::BidiClass)| matches!(ch.2, WS | ON | CS | ES | ET | BN);
-        let before = seg.get(..start).unwrap_or_default().iter().rev().take_while(neutral);
-        let after = seg.get(end..).unwrap_or_default().iter().take_while(neutral);
+        // A bracket left out of the span keeps the level rule N0 gave it.
+        let before = seg.get(..start).unwrap_or_default().iter().rev().take_while(neutral).skip(outer.0);
+        let after = seg.get(end..).unwrap_or_default().iter().take_while(neutral).skip(outer.1);
         before.chain(after).for_each(|ch| set(ch, base));
     }
+}
+
+/// The Latin text `start..end` of `seg` (its first letter at `first`, its last letter or digit at
+/// `last`) without the brackets at its edges whose partner lies outside it, and how many were left
+/// out at each end. In "الربع (Q1 إلى Q3)" the pair holds Arabic text between two Latin runs: each
+/// bracket is the right-to-left caption's, as UAX #9 rule N0 resolves it and as Word draws it,
+/// not its Latin word's (PINS-1206-2). A pair inside the Latin text, as in "(TEU)", stays in it.
+fn without_lone_brackets(
+    seg: &[(usize, char, unicode_bidi::BidiClass)],
+    start: usize,
+    first: usize,
+    last: usize,
+    end: usize,
+) -> (usize, usize, (usize, usize)) {
+    use unicode_bidi::{BidiDataSource, HardcodedBidiData};
+    let Some(span) = seg.get(start..end) else { return (start, end, (0, 0)) };
+    // Pair the brackets inside the span (UAX #9 BD16, without its stack limit: a span is a few words).
+    let mut paired = vec![false; span.len()];
+    let mut open: Vec<(usize, char)> = Vec::new();
+    for (k, &(_, c, class)) in span.iter().enumerate() {
+        if class != unicode_bidi::BidiClass::ON {
+            continue;
+        }
+        let Some(b) = HardcodedBidiData.bidi_matched_opening_bracket(c) else { continue };
+        if b.is_open {
+            open.push((k, b.opening));
+        } else if let Some(at) = open.iter().rposition(|&(_, o)| o == b.opening) {
+            if let Some(&(o, _)) = open.get(at) {
+                for i in [o, k] {
+                    if let Some(p) = paired.get_mut(i) {
+                        *p = true;
+                    }
+                }
+            }
+            open.truncate(at);
+        }
+    }
+    let lone = |k: usize| {
+        span.get(k).is_some_and(|&(_, c, class)| class == unicode_bidi::BidiClass::ON && HardcodedBidiData.bidi_matched_opening_bracket(c).is_some())
+            && !paired.get(k).copied().unwrap_or(true)
+    };
+    let lead = (0..first.saturating_sub(start)).take_while(|&k| lone(k)).count();
+    let trail = (last + 1 - start..span.len()).rev().take_while(|&k| lone(k)).count();
+    (start + lead, end - trail, (lead, trail))
 }
 
 /// Rule L2 of UAX #9: the visual order (left to right) of items with these levels: from the
